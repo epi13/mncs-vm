@@ -18,7 +18,7 @@
 //! RecordConstruct, RecordProject, FiniteConstruct,
 //! FinitePayloadProject, FiniteIsVariant, SequenceConstruct,
 //! SequenceProject, SequenceLength, SequenceReplace, SequenceCopy,
-//! ViewConstruct, BoundCheck, Convert (integer/boolean/byte/float scalar edges), Call, Effect
+//! ViewConstruct, ViewNarrow, BoundCheck, Convert (integer/boolean/byte/float scalar edges), Call, Effect
 //! (recorded), HostCall (provider-dispatched), Return, Branch,
 //! ConditionalBranch, Failure. FloatIntrinsic and RuntimeCheck remain
 //! unsupported; RuntimeCheck is unsupported upstream as well.
@@ -1450,6 +1450,26 @@ impl<'a> Engine<'a> {
                         elements: Arc::new(elements[start as usize..end as usize].to_vec()),
                     },
                 );
+                Step::Continue
+            }
+            SsaInstructionKind::ViewNarrow { new_cap, .. } => {
+                if instruction.inputs.len() != 1 {
+                    return invalid("view narrowing requires one sequence operand".to_owned());
+                }
+                let Some(Value::Sequence { elements }) =
+                    frame.values.get(&instruction.inputs[0].0).cloned()
+                else {
+                    return invalid(
+                        "view narrowing source was unavailable or not a sequence".to_owned(),
+                    );
+                };
+                if elements.len() as u128 > u128::from(*new_cap) {
+                    return halt_program(&format!(
+                        "view span {} exceeds the narrowed capacity {new_cap}",
+                        elements.len()
+                    ));
+                }
+                emit(frame, Value::Sequence { elements });
                 Step::Continue
             }
             SsaInstructionKind::SequenceReplace { bound, .. } => {

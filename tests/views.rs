@@ -318,3 +318,38 @@ fn malformed_spans_fail_like_oracle() {
         "{outcome:?}"
     );
 }
+
+#[test]
+fn view_narrow_agrees_with_oracle() {
+    let (program, admitted) = program_and_admitted();
+    let text = byte_seq(b"ABCDEFGH");
+    // Exact narrowed capacity (4 <= 4) succeeds with identical bytes.
+    let (outcome, values) = compare(
+        &program,
+        &admitted,
+        "narrow_span",
+        vec![text.clone(), u64_arg(2), u64_arg(6)],
+    );
+    assert_eq!(outcome, Outcome::Completed);
+    assert_eq!(values, vec![byte_seq(b"CDEF")]);
+    // Empty narrowed slice (0 <= 4) succeeds.
+    let (outcome, values) = compare(
+        &program,
+        &admitted,
+        "narrow_span",
+        vec![text.clone(), u64_arg(5), u64_arg(5)],
+    );
+    assert_eq!(outcome, Outcome::Completed);
+    assert_eq!(values, vec![byte_seq(b"")]);
+    // Span wider than narrowed capacity (5 > 4) fails closed like the oracle.
+    let (outcome, _) = compare(
+        &program,
+        &admitted,
+        "narrow_span",
+        vec![text, u64_arg(1), u64_arg(6)],
+    );
+    assert!(
+        matches!(outcome, Outcome::ProgramFailure { .. }),
+        "{outcome:?}"
+    );
+}

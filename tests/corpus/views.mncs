@@ -75,3 +75,7 @@ fn carry_blob(text: [byte; 1024]) -> (result: u64) {
     }
     return 100;
 }
+
+fn narrow_span(text: [byte; up_to 8], start: u64, end: u64) -> (result: [byte; up_to 4]) {
+    return text[start..end];
+}
