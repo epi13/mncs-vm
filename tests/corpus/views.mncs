@@ -76,6 +76,16 @@ fn carry_blob(text: [byte; 1024]) -> (result: u64) {
     return 100;
 }
 
+fn read_blob(text: [byte; 1024]) -> (result: u64) {
+    return 1;
+}
+
+fn shared_blob_calls(text: [byte; 1024]) -> (result: u64) {
+    let left: u64 = read_blob(text);
+    let right: u64 = read_blob(text);
+    return left + right;
+}
+
 fn narrow_span(text: [byte; up_to 8], start: u64, end: u64) -> (result: [byte; up_to 4]) {
     return text[start..end];
 }

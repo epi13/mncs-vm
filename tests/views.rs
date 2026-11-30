@@ -6,6 +6,7 @@
 //! pins the branch behavior directly.
 
 use mncs_vm::capability::CapabilityEnv;
+use mncs_vm::debug::{DebugConfig, DebugStart, LiveEvent, StopCondition, StopTarget};
 use mncs_vm::engine::CallTarget;
 use mncs_vm::harness::tests_only::compile_corpus;
 use mncs_vm::outcome::Outcome;
@@ -260,9 +261,9 @@ fn run_vm_with_memory(
     outcome
 }
 
-/// Memory accounting tracks live held cells, not allocation
-/// history: rebinding a carried 1025-cell value over 100 passes
-/// peaks near 3K live, while cumulative history would exceed 100K.
+/// Memory accounting follows live bindings and aggregate backing
+/// storage: rebinding the carried 1025-cell value does not recount its
+/// shared payload on each of the 100 loop passes.
 #[test]
 fn memory_accounting_tracks_live_values_not_history() {
     let (program, admitted) = program_and_admitted();
@@ -289,6 +290,116 @@ fn memory_accounting_tracks_live_values_not_history() {
         ),
         "tiny budget must still exhaust at entry",
     );
+}
+
+#[test]
+fn shared_aggregate_payload_is_counted_once_across_call_frames() {
+    let (program, admitted) = program_and_admitted();
+    let blob = byte_seq(&vec![7u8; 1024]);
+    let (outcome, values) = compare(&program, &admitted, "shared_blob_calls", vec![blob.clone()]);
+    assert_eq!(outcome, Outcome::Completed);
+    assert_eq!(values, vec![u64_arg(2)]);
+
+    let mut env = envelope();
+    env.limits.retain(|limit| limit.dimension != "memory_cells");
+    env.limits.push(ResourceLimit {
+        dimension: "memory_cells".to_owned(),
+        limit: 1100,
+    });
+    let mut session = Session::open(&admitted);
+    let (outcome, record) = session.call(
+        &CapabilityEnv::empty(),
+        CallSpec {
+            target: CallTarget::ByName {
+                module: MODULE.to_owned(),
+                name: "shared_blob_calls".to_owned(),
+            },
+            arguments: vec![blob],
+            type_arguments: Vec::new(),
+            envelope: env,
+        },
+    );
+    assert_eq!(outcome, Outcome::Completed);
+    assert!(
+        record.usage.max_memory_cells < 1100,
+        "shared payload should fit with one backing-store charge: {:?}",
+        record.usage
+    );
+}
+
+#[test]
+fn shared_aggregate_debug_shows_same_value_in_caller_and_callee_frames() {
+    let (_, admitted) = program_and_admitted();
+    let callee = admitted
+        .ssa_module()
+        .expect("admitted SSA")
+        .functions
+        .iter()
+        .find(|function| {
+            function.semantic_identity.0.contains("read_blob")
+                || function.identity.0.contains("read_blob")
+        })
+        .expect("read_blob function")
+        .semantic_identity
+        .0
+        .clone();
+
+    let mut session = Session::open(&admitted);
+    let caps = CapabilityEnv::empty();
+    let mut config = DebugConfig {
+        policy: mncs_model::ExecutionObservationPolicy::default(),
+        stops: Vec::new(),
+        stop_on_abnormal_terminal: true,
+    };
+    config.stops.push(StopCondition {
+        id: "shared-blob-callee-entry".to_owned(),
+        target: StopTarget::Function { function: callee },
+    });
+    let started = session.start_debug(
+        &caps,
+        CallSpec {
+            target: CallTarget::ByName {
+                module: MODULE.to_owned(),
+                name: "shared_blob_calls".to_owned(),
+            },
+            arguments: vec![byte_seq(&vec![7u8; 1024])],
+            type_arguments: Vec::new(),
+            envelope: envelope(),
+        },
+        config,
+    );
+    let (mut live, stop) = match started {
+        DebugStart::Stopped(live, stop) => (live, stop),
+        DebugStart::Finished(finished) => panic!("expected callee-entry stop: {finished:?}"),
+    };
+
+    assert_eq!(stop.safe_point.depth, 1);
+    let stack = live.inspect_stack(2, 64, 256 * 1024).expect("inspect frames");
+    assert_eq!(stack.frames.len(), 2);
+    assert!(stack.frames[0].function_semantic.contains("read_blob"));
+    assert!(stack.frames[1]
+        .function_semantic
+        .contains("shared_blob_calls"));
+    let callee_value = stack.frames[0]
+        .values
+        .iter()
+        .find(|value| value.kind == "sequence")
+        .expect("callee sequence argument");
+    let caller_value = stack.frames[1]
+        .values
+        .iter()
+        .find(|value| value.kind == "sequence")
+        .expect("caller sequence argument");
+    assert_eq!(callee_value.type_name, caller_value.type_name);
+    assert_eq!(callee_value.capture, caller_value.capture);
+
+    assert!(live
+        .clear_stop("shared-blob-callee-entry")
+        .expect("clear entry stop"));
+    match live.resume(&stop.continuation_token).expect("resume") {
+        LiveEvent::Finished(finished) => assert_eq!(finished.outcome, Outcome::Completed),
+        LiveEvent::Stopped(next) => panic!("unexpected additional stop: {next:?}"),
+    }
 }
 
 #[test]

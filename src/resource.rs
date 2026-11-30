@@ -121,8 +121,9 @@ impl ResourceUsage {
     }
 
     /// Charge live value cells. The engine releases dropped and
-    /// overwritten values, so the count tracks live held cells,
-    /// not allocation history; the peak is kept separately.
+    /// overwritten values and counts shared aggregate payloads once,
+    /// so the meter follows retained value storage, not allocation
+    /// history or the number of aliases; the peak is kept separately.
     pub fn note_cells(&mut self, cells: u64, envelope: &ResourceEnvelope) -> Result<(), Outcome> {
         self.memory_cells = self.memory_cells.saturating_add(cells);
         self.max_memory_cells = self.max_memory_cells.max(self.memory_cells);

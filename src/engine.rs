@@ -37,7 +37,7 @@ use crate::debug::{DebugDriver, DriveExit, StopReason, SuspendRequest};
 use crate::evidence::EffectObservation;
 use crate::outcome::Outcome;
 use crate::resource::{ResourceEnvelope, ResourceUsage};
-use crate::value::{from_wire, to_wire, Value};
+use crate::value::{Value, ValueCellAccounting, from_wire, to_wire};
 
 /// How the caller names the entry callable.
 #[derive(Debug, Clone)]
@@ -59,7 +59,6 @@ pub struct EngineResult {
 pub(crate) struct Frame {
     pub function: usize,
     pub values: BTreeMap<String, Value>,
-    pub cells: u64,
     pub block: String,
     pub iters: BTreeMap<String, u64>,
     pub ip: usize,
@@ -69,18 +68,32 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
-    fn insert_value(&mut self, identity: String, value: Value) {
-        let cells = value.cells();
+    fn insert_value(
+        &mut self,
+        accounting: &mut ValueCellAccounting,
+        identity: String,
+        value: Value,
+    ) {
+        accounting.acquire(&value);
         if let Some(old) = self.values.insert(identity, value) {
-            self.cells = self.cells.saturating_sub(old.cells());
+            accounting.release(&old);
         }
-        self.cells = self.cells.saturating_add(cells);
     }
 
-    fn remove_value(&mut self, identity: &str) -> Option<Value> {
+    fn remove_value(
+        &mut self,
+        accounting: &mut ValueCellAccounting,
+        identity: &str,
+    ) -> Option<Value> {
         let old = self.values.remove(identity)?;
-        self.cells = self.cells.saturating_sub(old.cells());
+        accounting.release(&old);
         Some(old)
+    }
+
+    fn release_values(&self, accounting: &mut ValueCellAccounting) {
+        for value in self.values.values() {
+            accounting.release(value);
+        }
     }
 }
 
@@ -94,6 +107,7 @@ pub(crate) struct Caller {
 /// state borrows never conflict.
 pub(crate) struct State {
     pub usage: ResourceUsage,
+    pub value_cells: ValueCellAccounting,
     pub effects: Vec<EffectObservation>,
     pub effect_sequence: u64,
     pub completed: Vec<Value>,
@@ -104,6 +118,7 @@ impl State {
     fn new() -> Self {
         Self {
             usage: ResourceUsage::default(),
+            value_cells: ValueCellAccounting::default(),
             effects: Vec::new(),
             effect_sequence: 0,
             completed: Vec::new(),
@@ -215,7 +230,6 @@ impl<'a> Engine<'a> {
             frame: Frame {
                 function: function_index,
                 values: BTreeMap::new(),
-                cells: 0,
                 block: String::new(),
                 iters: BTreeMap::new(),
                 ip: 0,
@@ -231,13 +245,14 @@ impl<'a> Engine<'a> {
             function_index,
             &mut parts.frame,
             arguments,
+            true,
         ) {
             Ok(entry_block) => {
                 parts.frame.block = entry_block;
                 (parts, Ok(()))
             }
             Err(outcome) => {
-                let partial = Self::frame_cells(&parts.frame);
+                let partial = Self::release_frame_values(&mut parts.state, &parts.frame);
                 parts.state.usage.release_cells(partial);
                 parts.state.usage.exit_call();
                 (parts, Err(outcome))
@@ -245,25 +260,35 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// Live value cells held by one frame (saturating).
-    fn frame_cells(frame: &Frame) -> u64 {
-        frame.cells
+    fn release_frame_values(state: &mut State, frame: &Frame) -> u64 {
+        let before = state.value_cells.cells();
+        frame.release_values(&mut state.value_cells);
+        before.saturating_sub(state.value_cells.cells())
     }
 
-    /// Reconcile logical live-cell accounting after an instruction
-    /// changes the frame's bindings. This charges newly produced values
-    /// such as copied sequences and releases values replaced by outputs.
-    fn reconcile_frame_cells(
+    /// Reconcile aggregate storage after an instruction changes its
+    /// frame bindings. Shared Arc payloads are charged once across all
+    /// live frames and bindings.
+    fn reconcile_value_cells(
         &self,
         state: &mut State,
-        previous: u64,
-        frame: &Frame,
+        previous_values: u64,
+        previous_usage: u64,
     ) -> Result<(), Outcome> {
-        let current = Self::frame_cells(frame);
-        if current > previous {
-            state.usage.note_cells(current - previous, &self.envelope)?;
-        } else {
-            state.usage.release_cells(previous - current);
+        let current = state.value_cells.cells();
+        if current > previous_values {
+            let added = current - previous_values;
+            let already_charged = state.usage.memory_cells.saturating_sub(previous_usage);
+            state.usage.note_cells(
+                added.saturating_sub(already_charged.min(added)),
+                &self.envelope,
+            )?;
+        } else if current < previous_values {
+            let released = previous_values - current;
+            let already_released = previous_usage.saturating_sub(state.usage.memory_cells);
+            state
+                .usage
+                .release_cells(released.saturating_sub(already_released.min(released)));
         }
         Ok(())
     }
@@ -276,6 +301,7 @@ impl<'a> Engine<'a> {
         function_index: usize,
         frame: &mut Frame,
         arguments: Vec<Value>,
+        meter_each_argument: bool,
     ) -> Result<String, Outcome> {
         let function = &self.module.functions[function_index];
         if arguments.len() != function.inputs.len() {
@@ -296,9 +322,15 @@ impl<'a> Engine<'a> {
                     ),
                 });
             }
-            let cells = value.cells();
-            state.usage.note_cells(cells, &self.envelope)?;
-            frame.insert_value(input.identity.0.clone(), value);
+            let previous = state.value_cells.cells();
+            frame.insert_value(&mut state.value_cells, input.identity.0.clone(), value);
+            if meter_each_argument {
+                let cells = state.value_cells.cells().saturating_sub(previous);
+                if let Err(outcome) = state.usage.note_cells(cells, &self.envelope) {
+                    frame.remove_value(&mut state.value_cells, &input.identity.0);
+                    return Err(outcome);
+                }
+            }
         }
         function
             .blocks
@@ -344,14 +376,14 @@ impl<'a> Engine<'a> {
             bound.push((param.identity.0.clone(), value));
         }
         for (identity, value) in bound {
-            let cells = value.cells();
-            // Rebinding drops the previous value: release its cells
-            // so accounting tracks live values, not history.
-            if let Some(old) = frame.remove_value(&identity) {
-                state.usage.release_cells(old.cells());
+            let previous = state.value_cells.cells();
+            frame.insert_value(&mut state.value_cells, identity, value);
+            let current = state.value_cells.cells();
+            if current > previous {
+                state.usage.note_cells(current - previous, &self.envelope)?;
+            } else if current < previous {
+                state.usage.release_cells(previous - current);
             }
-            state.usage.note_cells(cells, &self.envelope)?;
-            frame.insert_value(identity, value);
         }
         Ok(())
     }
@@ -439,22 +471,24 @@ impl<'a> Engine<'a> {
                 if let Err(outcome) = parts.state.usage.charge_step(&self.envelope) {
                     return self.terminal(parts, dbg, outcome);
                 }
-                let frame_cells_before = Self::frame_cells(&parts.frame);
-                match self.step_instruction(
+                let value_cells_before = parts.state.value_cells.cells();
+                let memory_cells_before = parts.state.usage.memory_cells;
+                let instruction_step = self.step_instruction(
                     &mut parts.state,
                     &mut parts.frame,
                     &mut parts.stack,
                     instruction,
                     dbg.as_deref_mut(),
+                );
+                if let Err(outcome) = self.reconcile_value_cells(
+                    &mut parts.state,
+                    value_cells_before,
+                    memory_cells_before,
                 ) {
+                    return self.terminal(parts, dbg, outcome);
+                }
+                match instruction_step {
                     Step::Continue => {
-                        if let Err(outcome) = self.reconcile_frame_cells(
-                            &mut parts.state,
-                            frame_cells_before,
-                            &parts.frame,
-                        ) {
-                            return self.terminal(parts, dbg, outcome);
-                        }
                         if let Some(driver) = dbg.as_deref_mut() {
                             driver.after_operation(
                                 parts.frame.seq,
@@ -569,13 +603,6 @@ impl<'a> Engine<'a> {
                         break;
                     }
                     Step::Suspend(kind) => {
-                        if let Err(outcome) = self.reconcile_frame_cells(
-                            &mut parts.state,
-                            frame_cells_before,
-                            &parts.frame,
-                        ) {
-                            return self.terminal(parts, dbg, outcome);
-                        }
                         return self.suspend_effect(parts, dbg, instruction, kind);
                     }
                     Step::Halt(outcome) => return self.terminal(parts, dbg, outcome),
@@ -588,14 +615,24 @@ impl<'a> Engine<'a> {
                 return self.terminal(parts, dbg, outcome);
             }
             let terminator = &block.terminator;
-            match self.step_terminator(
+            let value_cells_before = parts.state.value_cells.cells();
+            let memory_cells_before = parts.state.usage.memory_cells;
+            let terminator_step = self.step_terminator(
                 &mut parts.state,
                 &mut parts.frame,
                 &mut parts.stack,
                 function_index,
                 &block_id,
                 terminator,
+            );
+            if let Err(outcome) = self.reconcile_value_cells(
+                &mut parts.state,
+                value_cells_before,
+                memory_cells_before,
             ) {
+                return self.terminal(parts, dbg, outcome);
+            }
+            match terminator_step {
                 Step::Continue => {
                     // Return unwound one frame: resume the caller frame.
                     let Some(caller) = parts.stack.pop() else {
@@ -625,18 +662,8 @@ impl<'a> Engine<'a> {
                         };
                         driver.note_return(parts.frame.seq, &returned, "returned");
                     }
-                    // The callee frame dies here: release its held
-                    // cells so accounting tracks live values.
-                    let dead = Self::frame_cells(&parts.frame);
-                    parts.state.usage.release_cells(dead);
-                    let caller_cells_before = Self::frame_cells(&caller.frame);
-                    parts.frame = caller.frame;
-                    // The call instruction sits at the restored ip;
-                    // capture it before advancing past the call.
-                    let caller_block = parts.frame.block.clone();
-                    let caller_ip = parts.frame.ip;
-                    parts.frame.ip += 1;
                     if caller.output.is_some() && parts.state.completed.is_empty() {
+                        parts.stack.push(caller);
                         return self.terminal(
                             parts,
                             dbg,
@@ -645,15 +672,29 @@ impl<'a> Engine<'a> {
                             },
                         );
                     }
+                    // Transfer a returned value into the caller while
+                    // the callee still roots its aggregate payload. The
+                    // shared storage ledger then keeps the payload
+                    // charged as ownership crosses the frame boundary.
+                    let value_cells_before_transfer = parts.state.value_cells.cells();
+                    let memory_cells_before_transfer = parts.state.usage.memory_cells;
+                    let mut caller = caller;
+                    let caller_block = caller.frame.block.clone();
+                    let caller_ip = caller.frame.ip;
+                    caller.frame.ip += 1;
                     if let Some(output) = caller.output {
                         if let Some(value) = parts.state.completed.first().cloned() {
-                            parts.frame.insert_value(output, value);
+                            caller
+                                .frame
+                                .insert_value(&mut parts.state.value_cells, output, value);
                         }
                     }
-                    if let Err(outcome) = self.reconcile_frame_cells(
+                    Self::release_frame_values(&mut parts.state, &parts.frame);
+                    parts.frame = caller.frame;
+                    if let Err(outcome) = self.reconcile_value_cells(
                         &mut parts.state,
-                        caller_cells_before,
-                        &parts.frame,
+                        value_cells_before_transfer,
+                        memory_cells_before_transfer,
                     ) {
                         return self.terminal(parts, dbg, outcome);
                     }
@@ -969,9 +1010,9 @@ impl<'a> Engine<'a> {
                 None
             }
         };
-        let emit = |frame: &mut Frame, value: Value| {
+        let emit = |accounting: &mut ValueCellAccounting, frame: &mut Frame, value: Value| {
             if let Some(output) = instruction.outputs.first() {
-                frame.insert_value(output.identity.0.clone(), value);
+                frame.insert_value(accounting, output.identity.0.clone(), value);
             }
         };
         match &instruction.kind {
@@ -979,7 +1020,7 @@ impl<'a> Engine<'a> {
                 let Some(produced) = constant_value(*value, ty) else {
                     return unsupported("constant outside the reference subset".to_owned());
                 };
-                emit(frame, produced);
+                emit(&mut state.value_cells, frame, produced);
                 Step::Continue
             }
             SsaInstructionKind::FloatConstant { bits, ty } => {
@@ -989,7 +1030,7 @@ impl<'a> Engine<'a> {
                 if !f64::from_bits(*bits).is_finite() {
                     return halt_program("non-finite float constant");
                 }
-                emit(frame, Value::FloatBits(*bits));
+                emit(&mut state.value_cells, frame, Value::FloatBits(*bits));
                 Step::Continue
             }
             SsaInstructionKind::Integer {
@@ -1032,6 +1073,7 @@ impl<'a> Engine<'a> {
                     _ => *operand_type,
                 };
                 emit(
+                    &mut state.value_cells,
                     frame,
                     Value::Integer {
                         value,
@@ -1059,7 +1101,7 @@ impl<'a> Engine<'a> {
                 let Some(value) = compare_integers(predicate, *left, *right) else {
                     return unsupported(format!("integer predicate {predicate:?}"));
                 };
-                emit(frame, Value::Boolean(value));
+                emit(&mut state.value_cells, frame, Value::Boolean(value));
                 Step::Continue
             }
             SsaInstructionKind::Float { operator } => {
@@ -1079,7 +1121,11 @@ impl<'a> Engine<'a> {
                         "float {operator} trapped on a non-finite input or result"
                     ));
                 };
-                emit(frame, Value::FloatBits(value.to_bits()));
+                emit(
+                    &mut state.value_cells,
+                    frame,
+                    Value::FloatBits(value.to_bits()),
+                );
                 Step::Continue
             }
             SsaInstructionKind::FloatCompare { predicate } => {
@@ -1099,7 +1145,7 @@ impl<'a> Engine<'a> {
                 let Some(value) = mncs_model::compare_floats(predicate, left, right) else {
                     return halt_program("float comparison trapped on a non-finite input");
                 };
-                emit(frame, Value::Boolean(value));
+                emit(&mut state.value_cells, frame, Value::Boolean(value));
                 Step::Continue
             }
             SsaInstructionKind::BooleanOp { operator } => {
@@ -1110,8 +1156,16 @@ impl<'a> Engine<'a> {
                     return invalid("boolean operands were not booleans".to_owned());
                 };
                 match operator.as_str() {
-                    "and" => emit(frame, Value::Boolean(*left && *right)),
-                    "or" => emit(frame, Value::Boolean(*left || *right)),
+                    "and" => emit(
+                        &mut state.value_cells,
+                        frame,
+                        Value::Boolean(*left && *right),
+                    ),
+                    "or" => emit(
+                        &mut state.value_cells,
+                        frame,
+                        Value::Boolean(*left || *right),
+                    ),
                     _ => return unsupported(format!("boolean operator {operator:?}")),
                 }
                 Step::Continue
@@ -1124,8 +1178,8 @@ impl<'a> Engine<'a> {
                     return invalid("boolean comparison operands were not booleans".to_owned());
                 };
                 match predicate.as_str() {
-                    "eq" => emit(frame, Value::Boolean(left == right)),
-                    "ne" => emit(frame, Value::Boolean(left != right)),
+                    "eq" => emit(&mut state.value_cells, frame, Value::Boolean(left == right)),
+                    "ne" => emit(&mut state.value_cells, frame, Value::Boolean(left != right)),
                     _ => return unsupported(format!("boolean predicate {predicate:?}")),
                 }
                 Step::Continue
@@ -1138,7 +1192,7 @@ impl<'a> Engine<'a> {
                     return invalid("boolean negation operand was not a boolean".to_owned());
                 };
                 let value = *value;
-                emit(frame, Value::Boolean(!value));
+                emit(&mut state.value_cells, frame, Value::Boolean(!value));
                 Step::Continue
             }
             SsaInstructionKind::ByteBitwise { operator } => {
@@ -1149,9 +1203,9 @@ impl<'a> Engine<'a> {
                     return invalid("byte operands were not bytes".to_owned());
                 };
                 match operator.as_str() {
-                    "and" => emit(frame, Value::Byte(left & right)),
-                    "or" => emit(frame, Value::Byte(left | right)),
-                    "xor" => emit(frame, Value::Byte(left ^ right)),
+                    "and" => emit(&mut state.value_cells, frame, Value::Byte(left & right)),
+                    "or" => emit(&mut state.value_cells, frame, Value::Byte(left | right)),
+                    "xor" => emit(&mut state.value_cells, frame, Value::Byte(left ^ right)),
                     _ => return unsupported(format!("byte operator {operator:?}")),
                 }
                 Step::Continue
@@ -1172,8 +1226,16 @@ impl<'a> Engine<'a> {
                 }
                 let count = (count % 8) as u32;
                 match operator.as_str() {
-                    "shl" => emit(frame, Value::Byte(byte.wrapping_shl(count))),
-                    "shr" => emit(frame, Value::Byte(byte.wrapping_shr(count))),
+                    "shl" => emit(
+                        &mut state.value_cells,
+                        frame,
+                        Value::Byte(byte.wrapping_shl(count)),
+                    ),
+                    "shr" => emit(
+                        &mut state.value_cells,
+                        frame,
+                        Value::Byte(byte.wrapping_shr(count)),
+                    ),
                     _ => return unsupported(format!("byte shift {operator:?}")),
                 }
                 Step::Continue
@@ -1186,12 +1248,12 @@ impl<'a> Engine<'a> {
                     return invalid("byte comparison operands were not bytes".to_owned());
                 };
                 match predicate.as_str() {
-                    "eq" => emit(frame, Value::Boolean(left == right)),
-                    "ne" => emit(frame, Value::Boolean(left != right)),
-                    "lt" => emit(frame, Value::Boolean(left < right)),
-                    "le" => emit(frame, Value::Boolean(left <= right)),
-                    "gt" => emit(frame, Value::Boolean(left > right)),
-                    "ge" => emit(frame, Value::Boolean(left >= right)),
+                    "eq" => emit(&mut state.value_cells, frame, Value::Boolean(left == right)),
+                    "ne" => emit(&mut state.value_cells, frame, Value::Boolean(left != right)),
+                    "lt" => emit(&mut state.value_cells, frame, Value::Boolean(left < right)),
+                    "le" => emit(&mut state.value_cells, frame, Value::Boolean(left <= right)),
+                    "gt" => emit(&mut state.value_cells, frame, Value::Boolean(left > right)),
+                    "ge" => emit(&mut state.value_cells, frame, Value::Boolean(left >= right)),
                     _ => return unsupported(format!("byte predicate {predicate:?}")),
                 }
                 Step::Continue
@@ -1209,7 +1271,7 @@ impl<'a> Engine<'a> {
                 let Some(chosen) = frame.values.get(&instruction.inputs[slot].0).cloned() else {
                     return invalid("selection candidate was unavailable".to_owned());
                 };
-                emit(frame, chosen);
+                emit(&mut state.value_cells, frame, chosen);
                 Step::Continue
             }
             SsaInstructionKind::RecordConstruct {
@@ -1234,6 +1296,7 @@ impl<'a> Engine<'a> {
                 fields.sort_by(|left, right| left.0.cmp(&right.0));
                 let name = output.ty.semantic_name();
                 emit(
+                    &mut state.value_cells,
                     frame,
                     Value::Record {
                         type_id: type_identity.0.clone(),
@@ -1254,7 +1317,7 @@ impl<'a> Engine<'a> {
                 };
                 match fields.iter().find(|(name, _)| name == field) {
                     Some((_, value)) => {
-                        emit(frame, value.clone());
+                        emit(&mut state.value_cells, frame, value.clone());
                         Step::Continue
                     }
                     None => invalid("record has no such field".to_owned()),
@@ -1281,6 +1344,7 @@ impl<'a> Engine<'a> {
                     payload.push((field.clone(), value));
                 }
                 frame.insert_value(
+                    &mut state.value_cells,
                     output_id,
                     Value::Finite {
                         type_id: type_identity.0.clone(),
@@ -1317,7 +1381,7 @@ impl<'a> Engine<'a> {
                 }
                 match payload.iter().find(|(name, _)| name == field) {
                     Some((_, value)) => {
-                        emit(frame, value.clone());
+                        emit(&mut state.value_cells, frame, value.clone());
                         Step::Continue
                     }
                     None => invalid("payload field was not carried by the value".to_owned()),
@@ -1342,6 +1406,7 @@ impl<'a> Engine<'a> {
                     return invalid("variant test operand is not finite".to_owned());
                 };
                 emit(
+                    &mut state.value_cells,
                     frame,
                     Value::Boolean(
                         actual_type == type_identity.0
@@ -1367,6 +1432,7 @@ impl<'a> Engine<'a> {
                     elements.push(value);
                 }
                 frame.insert_value(
+                    &mut state.value_cells,
                     output_id,
                     Value::Sequence {
                         elements: Arc::new(elements),
@@ -1390,7 +1456,7 @@ impl<'a> Engine<'a> {
                 }
                 match elements.get(index as usize) {
                     Some(value) => {
-                        emit(frame, value.clone());
+                        emit(&mut state.value_cells, frame, value.clone());
                         Step::Continue
                     }
                     None => halt_program("sequence projection index out of bounds"),
@@ -1406,6 +1472,7 @@ impl<'a> Engine<'a> {
                     return invalid("sequence length operand is not a sequence".to_owned());
                 };
                 emit(
+                    &mut state.value_cells,
                     frame,
                     Value::Integer {
                         value: elements.len() as i128,
@@ -1445,6 +1512,7 @@ impl<'a> Engine<'a> {
                     return halt_program("view range exceeds the declared view capacity");
                 }
                 emit(
+                    &mut state.value_cells,
                     frame,
                     Value::Sequence {
                         elements: Arc::new(elements[start as usize..end as usize].to_vec()),
@@ -1469,7 +1537,7 @@ impl<'a> Engine<'a> {
                         elements.len()
                     ));
                 }
-                emit(frame, Value::Sequence { elements });
+                emit(&mut state.value_cells, frame, Value::Sequence { elements });
                 Step::Continue
             }
             SsaInstructionKind::SequenceReplace { bound, .. } => {
@@ -1500,6 +1568,7 @@ impl<'a> Engine<'a> {
                 }
                 next[index as usize] = element;
                 emit(
+                    &mut state.value_cells,
                     frame,
                     Value::Sequence {
                         elements: Arc::new(next),
@@ -1582,17 +1651,11 @@ impl<'a> Engine<'a> {
                 };
                 let dst_end = dst_start + copy_len;
                 let src_end = src_start + copy_len;
-                let result_cells = Value::Sequence {
-                    elements: Arc::clone(destination),
-                }
-                .cells();
-                let old_output_cells = instruction
-                    .outputs
-                    .first()
-                    .and_then(|output| frame.values.get(&output.identity.0))
-                    .map(Value::cells)
-                    .unwrap_or(0);
-                let additional_cells = result_cells.saturating_sub(old_output_cells);
+                // Both operands already keep their nested aggregates
+                // live. The copied sequence creates one new root and
+                // one root cell per copied element; shared child payloads
+                // remain charged once by the value-storage ledger.
+                let additional_cells = 1u64.saturating_add(destination.len() as u64);
                 if self.envelope.limit_of("memory_cells").is_some_and(|limit| {
                     state.usage.memory_cells.saturating_add(additional_cells) > limit
                 }) {
@@ -1605,6 +1668,7 @@ impl<'a> Engine<'a> {
                 let mut updated = destination.as_ref().clone();
                 updated[dst_start..dst_end].clone_from_slice(&source[src_start..src_end]);
                 emit(
+                    &mut state.value_cells,
                     frame,
                     Value::Sequence {
                         elements: Arc::new(updated),
@@ -1625,6 +1689,7 @@ impl<'a> Engine<'a> {
                     return halt_program("bound check failed");
                 }
                 emit(
+                    &mut state.value_cells,
                     frame,
                     Value::Integer {
                         value: index,
@@ -1643,7 +1708,7 @@ impl<'a> Engine<'a> {
                 };
                 match convert_scalar(&operand, from, to) {
                     ConvertOut::Value(value) => {
-                        emit(frame, value);
+                        emit(&mut state.value_cells, frame, value);
                         Step::Continue
                     }
                     ConvertOut::Trapped => halt_program("conversion trapped on out-of-range input"),
@@ -1692,7 +1757,6 @@ impl<'a> Engine<'a> {
                         Frame {
                             function: callee_index,
                             values: BTreeMap::new(),
-                            cells: 0,
                             block: String::new(),
                             iters: BTreeMap::new(),
                             ip: 0,
@@ -1701,7 +1765,7 @@ impl<'a> Engine<'a> {
                     ),
                     output,
                 };
-                match self.bind_entry(state, callee_index, frame, arguments) {
+                match self.bind_entry(state, callee_index, frame, arguments, true) {
                     Ok(entry_block) => {
                         frame.block = entry_block.clone();
                         stack.push(caller);
@@ -1711,7 +1775,7 @@ impl<'a> Engine<'a> {
                         Step::Jump(entry_block)
                     }
                     Err(outcome) => {
-                        let partial = Self::frame_cells(frame);
+                        let partial = Self::release_frame_values(state, frame);
                         state.usage.release_cells(partial);
                         state.usage.exit_call();
                         *frame = caller.frame;
@@ -1836,7 +1900,11 @@ impl<'a> Engine<'a> {
                             });
                         }
                         for (output, value) in instruction.outputs.iter().zip(outputs) {
-                            frame.insert_value(output.identity.0.clone(), value);
+                            frame.insert_value(
+                                &mut state.value_cells,
+                                output.identity.0.clone(),
+                                value,
+                            );
                         }
                         if let Some(driver) = dbg.as_deref_mut() {
                             let reasons = driver.after_effect(

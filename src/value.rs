@@ -5,7 +5,217 @@
 //! Conversion to and from the upstream wire value is explicit here
 //! so the engine core never imports compiler types.
 
+use std::collections::HashMap;
 use std::sync::Arc;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct StorageKey {
+    kind: u8,
+    address: usize,
+}
+
+#[derive(Debug)]
+struct StorageNode {
+    references: u64,
+    payload_cells: u64,
+    children: Vec<StorageKey>,
+}
+
+/// Counts roots per binding while counting each live Arc-backed payload
+/// once. Edges inside a shared payload are registered only while that
+/// payload is live, so aliases and projections do not multiply recursive
+/// cell charges.
+#[derive(Debug, Default)]
+pub(crate) struct ValueCellAccounting {
+    cells: u64,
+    storage: HashMap<StorageKey, StorageNode>,
+}
+
+impl ValueCellAccounting {
+    pub(crate) fn cells(&self) -> u64 {
+        self.cells
+    }
+
+    pub(crate) fn acquire(&mut self, value: &Value) -> u64 {
+        let before = self.cells;
+        self.cells = self.cells.saturating_add(1);
+        self.acquire_storage_for(value);
+        self.cells.saturating_sub(before)
+    }
+
+    pub(crate) fn release(&mut self, value: &Value) -> u64 {
+        let before = self.cells;
+        self.cells = self.cells.saturating_sub(1);
+        if let Some(key) = storage_key(value) {
+            self.release_storage(key);
+        }
+        before.saturating_sub(self.cells)
+    }
+
+    fn acquire_storage_for(&mut self, value: &Value) {
+        let (Some(key), payload_cells, children) = storage_shape(value) else {
+            return;
+        };
+        if let Some(node) = self.storage.get_mut(&key) {
+            node.references = node.references.saturating_add(1);
+            return;
+        }
+
+        let child_keys = children
+            .iter()
+            .filter_map(|child| storage_key(child))
+            .collect::<Vec<_>>();
+        self.storage.insert(
+            key,
+            StorageNode {
+                references: 1,
+                payload_cells,
+                children: child_keys,
+            },
+        );
+        self.cells = self.cells.saturating_add(payload_cells);
+        for child in children {
+            self.acquire_storage_for(child);
+        }
+    }
+
+    fn release_storage(&mut self, key: StorageKey) {
+        let Some(node) = self.storage.get_mut(&key) else {
+            return;
+        };
+        if node.references > 1 {
+            node.references -= 1;
+            return;
+        }
+        let node = self.storage.remove(&key).expect("storage node exists");
+        self.cells = self.cells.saturating_sub(node.payload_cells);
+        for child in node.children {
+            self.release_storage(child);
+        }
+    }
+}
+
+fn storage_key(value: &Value) -> Option<StorageKey> {
+    match value {
+        Value::Finite { payload, .. } => Some(StorageKey {
+            kind: 0,
+            address: Arc::as_ptr(payload) as usize,
+        }),
+        Value::Record { fields, .. } => Some(StorageKey {
+            kind: 1,
+            address: Arc::as_ptr(fields) as usize,
+        }),
+        Value::Sequence { elements } => Some(StorageKey {
+            kind: 2,
+            address: Arc::as_ptr(elements) as usize,
+        }),
+        Value::Vector { elements } => Some(StorageKey {
+            kind: 3,
+            address: Arc::as_ptr(elements) as usize,
+        }),
+        Value::Mask { lanes } => Some(StorageKey {
+            kind: 4,
+            address: Arc::as_ptr(lanes) as usize,
+        }),
+        Value::Integer { .. } | Value::Boolean(_) | Value::Byte(_) | Value::FloatBits(_) => None,
+    }
+}
+
+fn storage_shape(value: &Value) -> (Option<StorageKey>, u64, Vec<&Value>) {
+    match value {
+        Value::Finite { payload, .. } => (
+            storage_key(value),
+            payload.len() as u64,
+            // The child values are stored in the payload vector.
+            // The field names are metadata and are not VM value cells.
+            payload.iter().map(|(_, child)| child).collect(),
+        ),
+        Value::Record { fields, .. } => (
+            storage_key(value),
+            fields.len() as u64,
+            fields.iter().map(|(_, child)| child).collect(),
+        ),
+        Value::Sequence { elements } | Value::Vector { elements } => (
+            storage_key(value),
+            elements.len() as u64,
+            elements.iter().collect(),
+        ),
+        Value::Mask { lanes } => (storage_key(value), lanes.len() as u64, Vec::new()),
+        Value::Integer { .. } | Value::Boolean(_) | Value::Byte(_) | Value::FloatBits(_) => {
+            (None, 0, Vec::new())
+        }
+    }
+}
+
+#[cfg(test)]
+mod accounting_tests {
+    use super::{Value, ValueCellAccounting};
+    use std::sync::Arc;
+
+    fn integer(value: i128) -> Value {
+        Value::Integer {
+            value,
+            bits: 64,
+            signed: true,
+        }
+    }
+
+    fn sequence(values: Vec<Value>) -> Value {
+        Value::Sequence {
+            elements: Arc::new(values),
+        }
+    }
+
+    #[test]
+    fn shared_aggregate_payload_is_charged_once_until_last_reference() {
+        let first = sequence(vec![integer(1), integer(2)]);
+        let second = first.clone();
+        let mut accounting = ValueCellAccounting::default();
+
+        assert_eq!(accounting.acquire(&first), 3);
+        assert_eq!(accounting.acquire(&second), 1);
+        assert_eq!(accounting.cells(), 4);
+        assert_eq!(accounting.release(&first), 1);
+        assert_eq!(accounting.cells(), 3);
+        assert_eq!(accounting.release(&second), 3);
+        assert_eq!(accounting.cells(), 0);
+    }
+
+    #[test]
+    fn equal_but_independent_aggregates_keep_separate_payload_charges() {
+        let first = sequence(vec![integer(1), integer(2)]);
+        let second = sequence(vec![integer(1), integer(2)]);
+        let mut accounting = ValueCellAccounting::default();
+
+        assert_eq!(accounting.acquire(&first), 3);
+        assert_eq!(accounting.acquire(&second), 3);
+        assert_eq!(accounting.cells(), 6);
+        assert_eq!(accounting.release(&first), 3);
+        assert_eq!(accounting.release(&second), 3);
+        assert_eq!(accounting.cells(), 0);
+    }
+
+    #[test]
+    fn nested_shared_storage_is_released_after_its_last_parent() {
+        let shared = sequence(vec![integer(1), integer(2)]);
+        let record = |value: Value| Value::Record {
+            type_id: "test.record".to_owned(),
+            name: "test.record".to_owned(),
+            fields: Arc::new(vec![("items".to_owned(), value)]),
+        };
+        let first = record(shared.clone());
+        let second = record(shared);
+        let mut accounting = ValueCellAccounting::default();
+
+        assert_eq!(accounting.acquire(&first), 4);
+        assert_eq!(accounting.acquire(&second), 2);
+        assert_eq!(accounting.cells(), 6);
+        assert_eq!(accounting.release(&first), 2);
+        assert_eq!(accounting.cells(), 4);
+        assert_eq!(accounting.release(&second), 4);
+        assert_eq!(accounting.cells(), 0);
+    }
+}
 
 /// One runtime value. Logical, not physical: no layout, offset, or
 /// host address participates in meaning.
@@ -44,9 +254,10 @@ pub enum Value {
 }
 
 impl Value {
-    /// Conservative cell count for memory accounting. Containers
-    /// count their elements recursively with a hard cap so a
-    /// hostile shape cannot overflow the meter itself.
+    /// Conservative recursive size of this value in isolation.
+    /// Containers count their elements recursively with a hard cap.
+    /// Engine memory budgets use [`ValueCellAccounting`] so shared
+    /// aggregate payloads are counted once across live bindings.
     pub fn cells(&self) -> u64 {
         self.cells_capped(1_000_000)
     }
