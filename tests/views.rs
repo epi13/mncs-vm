@@ -497,4 +497,31 @@ fn dead_caller_bindings_are_released_before_subsequent_calls() {
         "dead phase-1 blob must be released before phase-2 allocation: {:?}",
         record.usage
     );
+
+    // Repeated calls must not drift `usage.memory_cells` upward when
+    // `bind_entry` charges arguments and liveness releases dead caller slots.
+    let mut loop_env = envelope();
+    loop_env.limits.retain(|limit| limit.dimension != "memory_cells");
+    loop_env.limits.push(ResourceLimit {
+        dimension: "memory_cells".to_owned(),
+        limit: 1100,
+    });
+    let (loop_outcome, loop_record) = session.call(
+        &CapabilityEnv::empty(),
+        CallSpec {
+            target: CallTarget::ByName {
+                module: MODULE.to_owned(),
+                name: "repeated_call_liveness".to_owned(),
+            },
+            arguments: vec![byte_seq(&vec![9u8; 1024])],
+            type_arguments: Vec::new(),
+            envelope: loop_env,
+        },
+    );
+    assert_eq!(loop_outcome, Outcome::Completed);
+    assert!(
+        loop_record.usage.max_memory_cells < 1100,
+        "repeated calls must not leak usage.memory_cells: {:?}",
+        loop_record.usage
+    );
 }

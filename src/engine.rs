@@ -486,23 +486,18 @@ impl<'a> Engine<'a> {
     fn reconcile_value_cells(
         &self,
         state: &mut State,
-        previous_values: u64,
-        previous_usage: u64,
+        _previous_values: u64,
+        _previous_usage: u64,
     ) -> Result<(), Outcome> {
         let current = state.value_cells.cells();
-        if current > previous_values {
-            let added = current - previous_values;
-            let already_charged = state.usage.memory_cells.saturating_sub(previous_usage);
-            state.usage.note_cells(
-                added.saturating_sub(already_charged.min(added)),
-                &self.envelope,
-            )?;
-        } else if current < previous_values {
-            let released = previous_values - current;
-            let already_released = previous_usage.saturating_sub(state.usage.memory_cells);
+        if current > state.usage.memory_cells {
             state
                 .usage
-                .release_cells(released.saturating_sub(already_released.min(released)));
+                .note_cells(current - state.usage.memory_cells, &self.envelope)?;
+        } else if current < state.usage.memory_cells {
+            state
+                .usage
+                .release_cells(state.usage.memory_cells - current);
         }
         Ok(())
     }

@@ -101,3 +101,11 @@ fn sequential_blob_phases() -> (result: u64) {
     let b: u64 = read_blob(second);
     return a + b;
 }
+
+fn repeated_call_liveness(text: [byte; 1024]) -> (result: u64) {
+    iterate i up_to 200 carrying acc: u64 = 0 {
+        let step: u64 = read_blob(text);
+        next acc = acc + step;
+    }
+    return acc;
+}
