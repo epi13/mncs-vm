@@ -737,6 +737,50 @@ fn cmd_batch(argv: &[String]) -> i32 {
     let mut summary_session = Session::open(&summary_admitted);
     let mut summary_state = NativeBatchSummaryState::default();
     let mut summary_chunk = Vec::with_capacity(BATCH_SUMMARY_CHUNK_SIZE);
+    #[derive(serde::Serialize)]
+    struct BatchRecordView<'a> {
+        schema_version: &'a str,
+        runtime_id: &'a str,
+        artifact_id: &'a str,
+        callable_function: &'a str,
+        callable_name: &'a str,
+        admitted_capabilities: &'a [String],
+        resource_limits: &'a [mncs_vm::resource::ResourceLimit],
+        outcome: &'a mncs_vm::outcome::Outcome,
+        returned: &'a [Value],
+        usage: &'a mncs_vm::resource::ResourceUsage,
+        effects: &'a [mncs_vm::evidence::EffectObservation],
+        return_digest: &'a str,
+        effects_digest: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        observation: &'a Option<mncs_model::ExecutionObservationStream>,
+    }
+
+    #[derive(serde::Serialize)]
+    struct BatchResultView<'a> {
+        id: &'a str,
+        outcome: &'a mncs_vm::outcome::Outcome,
+        record: BatchRecordView<'a>,
+    }
+
+    #[derive(serde::Serialize)]
+    struct BatchSummaryView {
+        calls: u64,
+        outcomes: BTreeMap<String, u64>,
+        steps_total: u64,
+        steps_max: u64,
+        memory_cells_max: u64,
+        effects_total: u64,
+        call_depth_max: u64,
+    }
+
+    #[derive(serde::Serialize)]
+    struct BatchDocumentView<'a> {
+        artifact_id: &'a str,
+        results: Vec<BatchResultView<'a>>,
+        summary: BatchSummaryView,
+    }
+
     let mut results = Vec::with_capacity(calls.len());
     for call in calls.iter() {
         let spec = match CallSpec::from_request(
@@ -746,7 +790,14 @@ fn cmd_batch(argv: &[String]) -> i32 {
             Ok(spec) => spec,
             Err(reason) => return run_error(&format!("call {}: {reason}", call.id)),
         };
-        let (outcome, record) = session.call(&caps, spec);
+        let (outcome, mut record) = session.call(&caps, spec);
+        // Batch drops the argument echo: the caller holds the request
+        // stream and joins on id, so retaining 256-element blobs per
+        // result would bloat large batches ~10x for no evidence.
+        // Drop arguments immediately and stream the typed record directly
+        // to JSON without materializing a serde_json::Value DOM tree.
+        record.arguments.clear();
+        record.arguments.shrink_to_fit();
         summary_chunk.push(BatchCallFacts {
             outcome_tag: outcome.tag().as_bytes().to_vec(),
             steps: record.usage.steps,
@@ -766,19 +817,7 @@ fn cmd_batch(argv: &[String]) -> i32 {
             };
             summary_chunk.clear();
         }
-        // Batch drops the argument echo: the caller holds the request
-        // stream and joins on id, so retaining 256-element blobs per
-        // result would bloat large batches ~10x for no evidence.
-        // Identity, values, usage, effects, and digests all stay.
-        let mut record_value = serde_json::to_value(&record).expect("record serializes");
-        if let Some(object) = record_value.as_object_mut() {
-            object.remove("arguments");
-        }
-        results.push(serde_json::json!({
-            "id": call.id,
-            "outcome": outcome,
-            "record": record_value,
-        }));
+        results.push((call.id.clone(), outcome, record));
     }
     if !summary_chunk.is_empty() {
         summary_state = match summarize_batch_chunk(
@@ -791,23 +830,53 @@ fn cmd_batch(argv: &[String]) -> i32 {
             Err(message) => return run_error(&message),
         };
     }
-    let document = serde_json::json!({
-        "artifact_id": admitted.artifact_id(),
-        "results": results,
-        "summary": {
-            "calls": summary_state.calls,
-            "outcomes": summary_state.outcome_counts(),
-            "steps_total": summary_state.steps_total,
-            "steps_max": summary_state.steps_max,
-            "memory_cells_max": summary_state.memory_cells_max,
-            "effects_total": summary_state.effects_total,
-            "call_depth_max": summary_state.call_depth_max,
+    let result_views = results
+        .iter()
+        .map(|(id, outcome, record)| BatchResultView {
+            id,
+            outcome,
+            record: BatchRecordView {
+                schema_version: &record.schema_version,
+                runtime_id: &record.runtime_id,
+                artifact_id: &record.artifact_id,
+                callable_function: &record.callable_function,
+                callable_name: &record.callable_name,
+                admitted_capabilities: &record.admitted_capabilities,
+                resource_limits: &record.resource_limits,
+                outcome: &record.outcome,
+                returned: &record.returned,
+                usage: &record.usage,
+                effects: &record.effects,
+                return_digest: &record.return_digest,
+                effects_digest: &record.effects_digest,
+                observation: &record.observation,
+            },
+        })
+        .collect();
+    let document = BatchDocumentView {
+        artifact_id: admitted.artifact_id(),
+        results: result_views,
+        summary: BatchSummaryView {
+            calls: summary_state.calls,
+            outcomes: summary_state.outcome_counts(),
+            steps_total: summary_state.steps_total,
+            steps_max: summary_state.steps_max,
+            memory_cells_max: summary_state.memory_cells_max,
+            effects_total: summary_state.effects_total,
+            call_depth_max: summary_state.call_depth_max,
         },
-    });
-    if let Err(error) = std::fs::write(
-        &output_path,
-        serde_json::to_string(&document).unwrap_or_default(),
-    ) {
+    };
+    let out_file = match std::fs::File::create(&output_path) {
+        Ok(file) => file,
+        Err(error) => {
+            return run_error(&format!("cannot create {}: {error}", output_path.display()))
+        }
+    };
+    let mut writer = std::io::BufWriter::new(out_file);
+    if let Err(error) = serde_json::to_writer(&mut writer, &document)
+        .map_err(std::io::Error::other)
+        .and_then(|()| std::io::Write::flush(&mut writer))
+    {
         return run_error(&format!("cannot write {}: {error}", output_path.display()));
     }
     0
