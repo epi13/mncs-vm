@@ -89,3 +89,15 @@ fn shared_blob_calls(text: [byte; 1024]) -> (result: u64) {
 fn narrow_span(text: [byte; up_to 8], start: u64, end: u64) -> (result: [byte; up_to 4]) {
     return text[start..end];
 }
+
+fn make_blob(seed: byte) -> (result: [byte; 1024]) {
+    return [seed; 1024];
+}
+
+fn sequential_blob_phases() -> (result: u64) {
+    let first: [byte; 1024] = make_blob(1 as byte);
+    let a: u64 = read_blob(first);
+    let second: [byte; 1024] = make_blob(2 as byte);
+    let b: u64 = read_blob(second);
+    return a + b;
+}

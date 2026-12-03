@@ -23,7 +23,8 @@
 //! ConditionalBranch, Failure. FloatIntrinsic and RuntimeCheck remain
 //! unsupported; RuntimeCheck is unsupported upstream as well.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use mncs_model::{
@@ -95,6 +96,188 @@ impl Frame {
             accounting.release(value);
         }
     }
+
+    fn retain_live(&mut self, accounting: &mut ValueCellAccounting, live: &HashSet<String>) {
+        if self.values.keys().all(|key| live.contains(key.as_str())) {
+            return;
+        }
+        let dead: Vec<String> = self
+            .values
+            .keys()
+            .filter(|key| !live.contains(key.as_str()))
+            .cloned()
+            .collect();
+        for key in dead {
+            self.remove_value(accounting, &key);
+        }
+    }
+}
+
+/// Exact backward SSA liveness for one function, used during unobserved
+/// execution to release dead bindings at block transitions and call sites.
+struct FunctionLiveness {
+    live_in: HashMap<String, HashSet<String>>,
+    live_after_call: HashMap<(String, usize), HashSet<String>>,
+}
+
+impl FunctionLiveness {
+    fn compute(function: &mncs_model::SsaFunction) -> Self {
+        let mut live_in: HashMap<String, HashSet<String>> = function
+            .blocks
+            .iter()
+            .map(|block| (block.identity.0.clone(), HashSet::new()))
+            .collect();
+        let block_params: HashMap<&str, HashSet<&str>> = function
+            .blocks
+            .iter()
+            .map(|block| {
+                (
+                    block.identity.0.as_str(),
+                    block
+                        .parameters
+                        .iter()
+                        .map(|param| param.identity.0.as_str())
+                        .collect(),
+                )
+            })
+            .collect();
+
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for block in function.blocks.iter().rev() {
+                let mut live = HashSet::new();
+                match &block.terminator {
+                    SsaTerminator::Branch { target, arguments } => {
+                        if let Some(succ_live) = live_in.get(&target.0) {
+                            let params = block_params.get(target.0.as_str());
+                            for id in succ_live {
+                                if !params.is_some_and(|set| set.contains(id.as_str())) {
+                                    live.insert(id.clone());
+                                }
+                            }
+                        }
+                        for arg in arguments {
+                            live.insert(arg.0.clone());
+                        }
+                    }
+                    SsaTerminator::ConditionalBranch {
+                        condition,
+                        then_target,
+                        then_arguments,
+                        else_target,
+                        else_arguments,
+                    } => {
+                        for (target, arguments) in [
+                            (then_target, then_arguments),
+                            (else_target, else_arguments),
+                        ] {
+                            if let Some(succ_live) = live_in.get(&target.0) {
+                                let params = block_params.get(target.0.as_str());
+                                for id in succ_live {
+                                    if !params.is_some_and(|set| set.contains(id.as_str())) {
+                                        live.insert(id.clone());
+                                    }
+                                }
+                            }
+                            for arg in arguments {
+                                live.insert(arg.0.clone());
+                            }
+                        }
+                        live.insert(condition.0.clone());
+                    }
+                    SsaTerminator::Return { values } => {
+                        for val in values {
+                            live.insert(val.0.clone());
+                        }
+                    }
+                    SsaTerminator::Failure { .. } => {}
+                }
+                for instruction in block.instructions.iter().rev() {
+                    for output in &instruction.outputs {
+                        live.remove(&output.identity.0);
+                    }
+                    for input in &instruction.inputs {
+                        live.insert(input.0.clone());
+                    }
+                }
+                let entry = live_in
+                    .get_mut(&block.identity.0)
+                    .expect("block entry exists");
+                if *entry != live {
+                    *entry = live;
+                    changed = true;
+                }
+            }
+        }
+
+        let mut live_after_call = HashMap::new();
+        for block in &function.blocks {
+            let mut live = HashSet::new();
+            match &block.terminator {
+                SsaTerminator::Branch { target, arguments } => {
+                    if let Some(succ_live) = live_in.get(&target.0) {
+                        let params = block_params.get(target.0.as_str());
+                        for id in succ_live {
+                            if !params.is_some_and(|set| set.contains(id.as_str())) {
+                                live.insert(id.clone());
+                            }
+                        }
+                    }
+                    for arg in arguments {
+                        live.insert(arg.0.clone());
+                    }
+                }
+                SsaTerminator::ConditionalBranch {
+                    condition,
+                    then_target,
+                    then_arguments,
+                    else_target,
+                    else_arguments,
+                } => {
+                    for (target, arguments) in [
+                        (then_target, then_arguments),
+                        (else_target, else_arguments),
+                    ] {
+                        if let Some(succ_live) = live_in.get(&target.0) {
+                            let params = block_params.get(target.0.as_str());
+                            for id in succ_live {
+                                if !params.is_some_and(|set| set.contains(id.as_str())) {
+                                    live.insert(id.clone());
+                                }
+                            }
+                        }
+                        for arg in arguments {
+                            live.insert(arg.0.clone());
+                        }
+                    }
+                    live.insert(condition.0.clone());
+                }
+                SsaTerminator::Return { values } => {
+                    for val in values {
+                        live.insert(val.0.clone());
+                    }
+                }
+                SsaTerminator::Failure { .. } => {}
+            }
+            for (ip, instruction) in block.instructions.iter().enumerate().rev() {
+                for output in &instruction.outputs {
+                    live.remove(&output.identity.0);
+                }
+                if matches!(instruction.kind, SsaInstructionKind::Call { .. }) {
+                    live_after_call.insert((block.identity.0.clone(), ip), live.clone());
+                }
+                for input in &instruction.inputs {
+                    live.insert(input.0.clone());
+                }
+            }
+        }
+
+        Self {
+            live_in,
+            live_after_call,
+        }
+    }
 }
 
 /// A pushed caller awaiting a callee return.
@@ -147,6 +330,7 @@ pub struct Engine<'a> {
     module: &'a SsaModule,
     functions: &'a BTreeMap<String, usize>,
     blocks: &'a [BTreeMap<String, usize>],
+    liveness: RefCell<HashMap<usize, FunctionLiveness>>,
     envelope: ResourceEnvelope,
     caps: &'a CapabilityEnv,
 }
@@ -163,9 +347,39 @@ impl<'a> Engine<'a> {
             module,
             functions: &admitted.execution_functions,
             blocks: &admitted.execution_blocks,
+            liveness: RefCell::new(HashMap::new()),
             envelope,
             caps,
         })
+    }
+
+    fn ensure_liveness(&self, function_index: usize) {
+        let mut cache = self.liveness.borrow_mut();
+        cache
+            .entry(function_index)
+            .or_insert_with(|| FunctionLiveness::compute(&self.module.functions[function_index]));
+    }
+
+    fn release_dead_at_block_entry(&self, state: &mut State, frame: &mut Frame, target: &str) {
+        self.ensure_liveness(frame.function);
+        let cache = self.liveness.borrow();
+        if let Some(live) = cache
+            .get(&frame.function)
+            .and_then(|info| info.live_in.get(target))
+        {
+            frame.retain_live(&mut state.value_cells, live);
+        }
+    }
+
+    fn release_dead_after_call(&self, state: &mut State, caller_frame: &mut Frame) {
+        self.ensure_liveness(caller_frame.function);
+        let cache = self.liveness.borrow();
+        if let Some(live) = cache
+            .get(&caller_frame.function)
+            .and_then(|info| info.live_after_call.get(&(caller_frame.block.clone(), caller_frame.ip)))
+        {
+            caller_frame.retain_live(&mut state.value_cells, live);
+        }
     }
 
     /// Function index for a callable identity (function or semantic).
@@ -726,6 +940,20 @@ impl<'a> Engine<'a> {
                 Step::Jump(target) => {
                     if let Err(outcome) = parts.state.usage.charge_step(&self.envelope) {
                         return self.terminal(parts, dbg, outcome);
+                    }
+                    if dbg.is_none() {
+                        let value_cells_before = parts.state.value_cells.cells();
+                        let memory_cells_before = parts.state.usage.memory_cells;
+                        self.release_dead_at_block_entry(
+                            &mut parts.state,
+                            &mut parts.frame,
+                            &target,
+                        );
+                        let _ = self.reconcile_value_cells(
+                            &mut parts.state,
+                            value_cells_before,
+                            memory_cells_before,
+                        );
                     }
                     parts.frame.block = target;
                     parts.frame.ip = 0;
@@ -1734,7 +1962,7 @@ impl<'a> Engine<'a> {
                 }
                 let output = instruction.outputs.first().map(|o| o.identity.0.clone());
                 let callee_seq = state.alloc_frame_seq();
-                let caller = Caller {
+                let mut caller = Caller {
                     frame: std::mem::replace(
                         frame,
                         Frame {
@@ -1750,6 +1978,9 @@ impl<'a> Engine<'a> {
                 };
                 match self.bind_entry(state, callee_index, frame, arguments, true) {
                     Ok(entry_block) => {
+                        if dbg.is_none() {
+                            self.release_dead_after_call(state, &mut caller.frame);
+                        }
                         frame.block = entry_block.clone();
                         stack.push(caller);
                         // Frame switched to the callee: restart the

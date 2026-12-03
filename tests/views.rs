@@ -464,3 +464,37 @@ fn view_narrow_agrees_with_oracle() {
         "{outcome:?}"
     );
 }
+
+#[test]
+fn dead_caller_bindings_are_released_before_subsequent_calls() {
+    let (program, admitted) = program_and_admitted();
+    let (outcome, values) = compare(&program, &admitted, "sequential_blob_phases", Vec::new());
+    assert_eq!(outcome, Outcome::Completed);
+    assert_eq!(values, vec![u64_arg(2)]);
+
+    let mut env = envelope();
+    env.limits.retain(|limit| limit.dimension != "memory_cells");
+    env.limits.push(ResourceLimit {
+        dimension: "memory_cells".to_owned(),
+        limit: 1200,
+    });
+    let mut session = Session::open(&admitted);
+    let (outcome, record) = session.call(
+        &CapabilityEnv::empty(),
+        CallSpec {
+            target: CallTarget::ByName {
+                module: MODULE.to_owned(),
+                name: "sequential_blob_phases".to_owned(),
+            },
+            arguments: Vec::new(),
+            type_arguments: Vec::new(),
+            envelope: env,
+        },
+    );
+    assert_eq!(outcome, Outcome::Completed);
+    assert!(
+        record.usage.max_memory_cells < 1200,
+        "dead phase-1 blob must be released before phase-2 allocation: {:?}",
+        record.usage
+    );
+}
