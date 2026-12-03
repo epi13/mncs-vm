@@ -1291,18 +1291,14 @@ impl<'a> Engine<'a> {
                     let Some(value) = frame.values.get(&input.0).cloned() else {
                         return invalid("record construction operand was unavailable".to_owned());
                     };
-                    fields.push((name.clone(), value));
+                    fields.push((name.as_str(), value));
                 }
-                fields.sort_by(|left, right| left.0.cmp(&right.0));
+                fields.sort_by(|left, right| left.0.cmp(right.0));
                 let name = output.ty.semantic_name();
                 emit(
                     &mut state.value_cells,
                     frame,
-                    Value::Record {
-                        type_id: type_identity.0.clone(),
-                        name,
-                        fields: Arc::new(fields),
-                    },
+                    Value::record(&type_identity.0, &name, fields),
                 );
                 Step::Continue
             }
@@ -1310,14 +1306,13 @@ impl<'a> Engine<'a> {
                 if instruction.inputs.len() != 1 {
                     return invalid("record projection requires one operand".to_owned());
                 }
-                let Some(Value::Record { fields, .. }) =
-                    frame.values.get(&instruction.inputs[0].0).cloned()
-                else {
-                    return invalid("record projection operand is not a record".to_owned());
+                let projected = match frame.values.get(&instruction.inputs[0].0) {
+                    Some(Value::Record(storage)) => storage.field(field).cloned(),
+                    _ => return invalid("record projection operand is not a record".to_owned()),
                 };
-                match fields.iter().find(|(name, _)| name == field) {
-                    Some((_, value)) => {
-                        emit(&mut state.value_cells, frame, value.clone());
+                match projected {
+                    Some(value) => {
+                        emit(&mut state.value_cells, frame, value);
                         Step::Continue
                     }
                     None => invalid("record has no such field".to_owned()),
@@ -1341,17 +1336,17 @@ impl<'a> Engine<'a> {
                     let Some(value) = frame.values.get(&input.0).cloned() else {
                         return invalid("finite payload operand was unavailable".to_owned());
                     };
-                    payload.push((field.clone(), value));
+                    payload.push((field.as_str(), value));
                 }
                 frame.insert_value(
                     &mut state.value_cells,
                     output_id,
-                    Value::Finite {
-                        type_id: type_identity.0.clone(),
-                        variant_id: variant_identity.0.clone(),
-                        discriminant: *discriminant,
-                        payload: Arc::new(payload),
-                    },
+                    Value::finite(
+                        &type_identity.0,
+                        &variant_identity.0,
+                        *discriminant,
+                        payload,
+                    ),
                 );
                 Step::Continue
             }
@@ -1364,24 +1359,21 @@ impl<'a> Engine<'a> {
                 if instruction.inputs.len() != 1 {
                     return invalid("payload projection requires one operand".to_owned());
                 }
-                let Some(Value::Finite {
-                    type_id: actual_type,
-                    variant_id: actual_variant,
-                    discriminant: actual_disc,
-                    payload,
-                }) = frame.values.get(&instruction.inputs[0].0).cloned()
-                else {
-                    return invalid("payload projection operand is not finite".to_owned());
+                let projected = match frame.values.get(&instruction.inputs[0].0) {
+                    Some(Value::Finite(storage)) => {
+                        if storage.type_id() != type_identity.0
+                            || storage.variant_id() != variant_identity.0
+                            || storage.discriminant() != *discriminant
+                        {
+                            return invalid("payload projection type/variant mismatch".to_owned());
+                        }
+                        storage.field(field).cloned()
+                    }
+                    _ => return invalid("payload projection operand is not finite".to_owned()),
                 };
-                if actual_type != type_identity.0
-                    || actual_variant != variant_identity.0
-                    || actual_disc != *discriminant
-                {
-                    return invalid("payload projection type/variant mismatch".to_owned());
-                }
-                match payload.iter().find(|(name, _)| name == field) {
-                    Some((_, value)) => {
-                        emit(&mut state.value_cells, frame, value.clone());
+                match projected {
+                    Some(value) => {
+                        emit(&mut state.value_cells, frame, value);
                         Step::Continue
                     }
                     None => invalid("payload field was not carried by the value".to_owned()),
@@ -1396,24 +1388,15 @@ impl<'a> Engine<'a> {
                 if instruction.inputs.len() != 1 {
                     return invalid("variant test requires one operand".to_owned());
                 }
-                let Some(Value::Finite {
-                    type_id: actual_type,
-                    variant_id: actual_variant,
-                    discriminant: actual_disc,
-                    ..
-                }) = frame.values.get(&instruction.inputs[0].0).cloned()
-                else {
-                    return invalid("variant test operand is not finite".to_owned());
+                let matches = match frame.values.get(&instruction.inputs[0].0) {
+                    Some(Value::Finite(storage)) => {
+                        storage.type_id() == type_identity.0
+                            && storage.variant_id() == variant_identity.0
+                            && storage.discriminant() == *discriminant
+                    }
+                    _ => return invalid("variant test operand is not finite".to_owned()),
                 };
-                emit(
-                    &mut state.value_cells,
-                    frame,
-                    Value::Boolean(
-                        actual_type == type_identity.0
-                            && actual_variant == variant_identity.0
-                            && actual_disc == *discriminant,
-                    ),
-                );
+                emit(&mut state.value_cells, frame, Value::Boolean(matches));
                 Step::Continue
             }
             SsaInstructionKind::SequenceConstruct { length, .. } => {
@@ -2028,11 +2011,11 @@ fn value_matches_input(ty: &BodyType, value: &Value) -> bool {
         (BodyType::Sequence { .. }, Value::Sequence { .. }) => true,
         (BodyType::Vector { .. }, Value::Vector { .. }) => true,
         (BodyType::Mask { .. }, Value::Mask { .. }) => true,
-        (BodyType::Finite { identity, .. }, Value::Finite { type_id, .. }) => {
-            identity.0 == *type_id
+        (BodyType::Finite { identity, .. }, Value::Finite(storage)) => {
+            identity.0 == storage.type_id()
         }
-        (BodyType::Record { identity, .. }, Value::Record { type_id, .. }) => {
-            identity.0 == *type_id
+        (BodyType::Record { identity, .. }, Value::Record(storage)) => {
+            identity.0 == storage.type_id()
         }
         _ => false,
     }

@@ -159,9 +159,9 @@ fn shapes_exact_values() {
     assert_eq!(outcome, Outcome::Completed);
     assert_eq!(record.returned.len(), 1);
     match &record.returned[0] {
-        mncs_vm::value::Value::Record { name, fields, .. } => {
-            assert_eq!(name, "Pair");
-            let names: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
+        mncs_vm::value::Value::Record(storage) => {
+            assert_eq!(storage.name(), "Pair");
+            let names: Vec<&str> = storage.fields().map(|(name, _)| name).collect();
             assert_eq!(names, vec!["x", "y"]);
         }
         other => panic!("expected record, got {other:?}"),

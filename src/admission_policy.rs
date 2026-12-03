@@ -144,12 +144,12 @@ fn returned_u64(value: Value, function: &str) -> Result<u64, AdmissionRefusal> {
 }
 
 fn record_u64(value: &Value, field: &str, function: &str) -> Result<u64, AdmissionRefusal> {
-    let Value::Record { fields, .. } = value else {
+    let Value::Record(storage) = value else {
         return Err(policy_failure(format!(
             "{function} returned a non-record result"
         )));
     };
-    let Some((_, value)) = fields.iter().find(|(name, _)| name == field) else {
+    let Some(value) = storage.field(field) else {
         return Err(policy_failure(format!("{function} omitted {field}")));
     };
     match value {
@@ -162,12 +162,12 @@ fn record_u64(value: &Value, field: &str, function: &str) -> Result<u64, Admissi
 }
 
 fn record_bool(value: &Value, field: &str, function: &str) -> Result<bool, AdmissionRefusal> {
-    let Value::Record { fields, .. } = value else {
+    let Value::Record(storage) = value else {
         return Err(policy_failure(format!(
             "{function} returned a non-record result"
         )));
     };
-    let Some((_, value)) = fields.iter().find(|(name, _)| name == field) else {
+    let Some(value) = storage.field(field) else {
         return Err(policy_failure(format!("{function} omitted {field}")));
     };
     match value {

@@ -141,10 +141,10 @@ fn execute_native_request_policy(
     }
 
     fn result_field_u64(value: &Value, field: &str) -> Option<u64> {
-        let Value::Record { fields, .. } = value else {
+        let Value::Record(storage) = value else {
             return None;
         };
-        let (_, value) = fields.iter().find(|(name, _)| name == field)?;
+        let value = storage.field(field)?;
         match value {
             Value::Integer { value, .. } => u64::try_from(*value).ok(),
             _ => None,

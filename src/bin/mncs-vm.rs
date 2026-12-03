@@ -1389,12 +1389,7 @@ mod structured_digest_provider_tests {
             identity: finite_identity.clone(),
             name: "Verdict".to_owned(),
         };
-        let value = Value::Finite {
-            type_id: finite_identity.0,
-            variant_id: variant_identity.0,
-            discriminant: 0,
-            payload: Arc::new(Vec::new()),
-        };
+        let value = Value::finite::<&str>(&finite_identity.0, &variant_identity.0, 0, Vec::new());
         (module, ty, value)
     }
 
