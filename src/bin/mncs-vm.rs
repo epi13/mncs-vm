@@ -666,6 +666,7 @@ fn cmd_batch(argv: &[String]) -> i32 {
     let mut calls_path: Option<PathBuf> = None;
     let mut output_path: Option<PathBuf> = None;
     let mut envelope_path: Option<PathBuf> = None;
+    let mut workload_profile = mncs_vm::session::WorkloadProfile::Standard;
     let mut index = 0;
     while index < argv.len() {
         match argv[index].as_str() {
@@ -695,6 +696,25 @@ fn cmd_batch(argv: &[String]) -> i32 {
                 envelope_path = argv.get(index).map(PathBuf::from);
                 if envelope_path.is_none() {
                     return usage_error("batch --envelope needs a path");
+                }
+            }
+            "--workload-profile" => {
+                index += 1;
+                match argv.get(index).map(String::as_str) {
+                    Some("standard") => {
+                        workload_profile = mncs_vm::session::WorkloadProfile::Standard;
+                    }
+                    Some("compiler") => {
+                        workload_profile = mncs_vm::session::WorkloadProfile::Compiler;
+                    }
+                    Some(other) => {
+                        return usage_error(&format!(
+                            "batch --workload-profile must be standard or compiler, got {other}"
+                        ));
+                    }
+                    None => {
+                        return usage_error("batch --workload-profile needs standard or compiler");
+                    }
                 }
             }
             flag => return usage_error(&format!("batch: unknown option {flag}")),
@@ -783,9 +803,10 @@ fn cmd_batch(argv: &[String]) -> i32 {
 
     let mut results = Vec::with_capacity(calls.len());
     for call in calls.iter() {
-        let spec = match CallSpec::from_request(
+        let spec = match CallSpec::from_request_with_workload(
             call.request.clone(),
             envelope_path.as_ref().map(|_| &envelope),
+            workload_profile,
         ) {
             Ok(spec) => spec,
             Err(reason) => return run_error(&format!("call {}: {reason}", call.id)),

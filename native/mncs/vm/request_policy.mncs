@@ -392,7 +392,7 @@ fn merge_runtime_envelope(
     return merged_state;
 }
 
-fn resolve_request_policy(
+fn resolve_request_policy_for_workload(
     schema: [byte; up_to 64],
     schema_length: u64,
     has_host_grants: bool,
@@ -403,13 +403,15 @@ fn resolve_request_policy(
     override_count: u64,
     override_dimensions: [[byte; up_to 64]; up_to 5],
     override_lengths: [u64; up_to 5],
-    override_values: [u64; up_to 5]
+    override_values: [u64; up_to 5],
+    workload_profile: u64
 ) -> (result: PolicyState) {
+    let base_memory_cells: u64 = select(workload_profile == 1, 30000000, 10000000);
     let defaults: PolicyState = PolicyState {
         status: 0,
         steps: step_budget,
         call_depth: select(has_call_depth_budget, call_depth_budget, 1024),
-        memory_cells: 10000000,
+        memory_cells: base_memory_cells,
         effects: 1024,
         iterations: 1000000,
         seen_steps: false,
@@ -425,7 +427,8 @@ fn resolve_request_policy(
     if has_host_grants || effect_policy != 0 {
         return PolicyState { ..defaults, status: 2 };
     }
-    if override_count > 5
+    if workload_profile > 1
+        || override_count > 5
         || override_count != override_dimensions.len
         || override_count != override_lengths.len
         || override_count != override_values.len {
@@ -440,6 +443,35 @@ fn resolve_request_policy(
         );
     }
     return state;
+}
+
+fn resolve_request_policy(
+    schema: [byte; up_to 64],
+    schema_length: u64,
+    has_host_grants: bool,
+    effect_policy: u64,
+    step_budget: u64,
+    has_call_depth_budget: bool,
+    call_depth_budget: u64,
+    override_count: u64,
+    override_dimensions: [[byte; up_to 64]; up_to 5],
+    override_lengths: [u64; up_to 5],
+    override_values: [u64; up_to 5]
+) -> (result: PolicyState) {
+    return resolve_request_policy_for_workload(
+        schema,
+        schema_length,
+        has_host_grants,
+        effect_policy,
+        step_budget,
+        has_call_depth_budget,
+        call_depth_budget,
+        override_count,
+        override_dimensions,
+        override_lengths,
+        override_values,
+        0
+    );
 }
 
 // Completed is the only normal terminal outcome. Unknown and future tags

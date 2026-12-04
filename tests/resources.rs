@@ -513,3 +513,59 @@ fn declared_bounds_still_tighten_request_and_are_recorded() {
         ]
     );
 }
+
+#[test]
+fn compiler_workload_profile_raises_memory_ceiling_and_overrides_still_tighten() {
+    use mncs_vm::session::WorkloadProfile;
+
+    // Default Standard profile retains the 10M-cell ceiling and clamps looser overrides.
+    let looser = ResourceEnvelope {
+        limits: vec![ResourceLimit {
+            dimension: "memory_cells".into(),
+            limit: 50_000_000,
+        }],
+    };
+    let std_spec = CallSpec::from_request(request(100_000, None), Some(&looser)).unwrap();
+    assert_eq!(std_spec.envelope.limit_of("memory_cells"), Some(10_000_000));
+
+    // Explicit Compiler profile admits up to 30M cells, still clamped by its ceiling.
+    let comp_default = CallSpec::from_request_with_workload(
+        request(100_000, None),
+        None,
+        WorkloadProfile::Compiler,
+    )
+    .unwrap();
+    assert_eq!(
+        comp_default.envelope.limit_of("memory_cells"),
+        Some(30_000_000)
+    );
+
+    let comp_clamped = CallSpec::from_request_with_workload(
+        request(100_000, None),
+        Some(&looser),
+        WorkloadProfile::Compiler,
+    )
+    .unwrap();
+    assert_eq!(
+        comp_clamped.envelope.limit_of("memory_cells"),
+        Some(30_000_000)
+    );
+
+    // Tighter override under Compiler profile is honored.
+    let tighter = ResourceEnvelope {
+        limits: vec![ResourceLimit {
+            dimension: "memory_cells".into(),
+            limit: 20_000_000,
+        }],
+    };
+    let comp_tighter = CallSpec::from_request_with_workload(
+        request(100_000, None),
+        Some(&tighter),
+        WorkloadProfile::Compiler,
+    )
+    .unwrap();
+    assert_eq!(
+        comp_tighter.envelope.limit_of("memory_cells"),
+        Some(20_000_000)
+    );
+}

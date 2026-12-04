@@ -260,7 +260,7 @@ impl<'de> serde::Deserialize<'de> for FiniteStorage {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct StorageKey {
+pub(crate) struct StorageKey {
     kind: u8,
     address: usize,
 }
@@ -285,6 +285,14 @@ pub(crate) struct ValueCellAccounting {
 impl ValueCellAccounting {
     pub(crate) fn cells(&self) -> u64 {
         self.cells
+    }
+
+    pub(crate) fn storage_node_count(&self) -> usize {
+        self.storage.len()
+    }
+
+    pub(crate) fn references_of(&self, key: StorageKey) -> u64 {
+        self.storage.get(&key).map_or(0, |node| node.references)
     }
 
     pub(crate) fn acquire(&mut self, value: &Value) -> u64 {
@@ -393,6 +401,208 @@ fn storage_shape(value: &Value) -> (Option<StorageKey>, u64, &[Value]) {
             (None, 0, &[])
         }
     }
+}
+
+pub(crate) fn value_type_label(value: &Value) -> String {
+    match value {
+        Value::Record(storage) => format!("record:{} ({})", storage.name(), storage.type_id()),
+        Value::Finite(storage) => format!("finite:{} ({})", storage.variant_id(), storage.type_id()),
+        Value::Sequence { .. } => "sequence".to_owned(),
+        Value::Vector { .. } => "vector".to_owned(),
+        Value::Mask { .. } => "mask".to_owned(),
+        Value::Integer { .. } => "integer".to_owned(),
+        Value::Boolean(_) => "boolean".to_owned(),
+        Value::Byte(_) => "byte".to_owned(),
+        Value::FloatBits(_) => "float".to_owned(),
+    }
+}
+
+pub(crate) fn value_top_len(value: &Value) -> usize {
+    match value {
+        Value::Record(storage) => storage.values.len(),
+        Value::Finite(storage) => storage.values.len(),
+        Value::Sequence { elements } | Value::Vector { elements } => elements.len(),
+        Value::Mask { lanes } => lanes.len(),
+        _ => 0,
+    }
+}
+
+/// Perform an independent, iterative reachable-value traversal over all live
+/// frame bindings and compare against the incremental [`ValueCellAccounting`]
+/// ledger. Returns a bounded JSON report attributing live cells by storage
+/// type, call stack frame, and largest retained bindings.
+pub(crate) fn analyze_live_frames(
+    frames: &[(usize, String, String, usize, &std::collections::BTreeMap<String, Value>)],
+    ledger: &ValueCellAccounting,
+) -> serde_json::Value {
+    use std::collections::HashSet;
+
+    let mut global_seen: HashSet<StorageKey> = HashSet::new();
+    let mut reachable_root_bindings: u64 = 0;
+    let mut reachable_payload_cells: u64 = 0;
+    let mut shared_storage_nodes: u64 = 0;
+    let mut shared_payload_cells: u64 = 0;
+    // type_label -> (node_count, payload_cells, shared_node_count)
+    let mut by_type: HashMap<String, (u64, u64, u64)> = HashMap::new();
+
+    // Pass 1: global iterative DFS across all live frame roots.
+    let mut worklist: Vec<&Value> = Vec::new();
+    for (_, _, _, _, values) in frames {
+        reachable_root_bindings += values.len() as u64;
+        for value in values.values() {
+            worklist.push(value);
+        }
+    }
+    while let Some(val) = worklist.pop() {
+        let (Some(key), payload_cells, children) = storage_shape(val) else {
+            continue;
+        };
+        if !global_seen.insert(key) {
+            continue;
+        }
+        reachable_payload_cells = reachable_payload_cells.saturating_add(payload_cells);
+        let is_shared = ledger.references_of(key) > 1;
+        if is_shared {
+            shared_storage_nodes += 1;
+            shared_payload_cells = shared_payload_cells.saturating_add(payload_cells);
+        }
+        let label = value_type_label(val);
+        let entry = by_type.entry(label).or_insert((0, 0, 0));
+        entry.0 += 1;
+        entry.1 = entry.1.saturating_add(payload_cells);
+        if is_shared {
+            entry.2 += 1;
+        }
+        for child in children {
+            if storage_key(child).is_some() {
+                worklist.push(child);
+            }
+        }
+    }
+
+    let reachable_unique_cells = reachable_root_bindings.saturating_add(reachable_payload_cells);
+    let ledger_cells = ledger.cells();
+
+    // Pass 2: measure distinct aggregate root bindings (deduplicated by StorageKey).
+    let mut root_cache: HashMap<StorageKey, (u64, u64, u64)> = HashMap::new();
+    let mut measure_root = |val: &Value| -> (u64, u64, u64) {
+        let Some(root_key) = storage_key(val) else {
+            return (1, 0, 0);
+        };
+        if let Some(&cached) = root_cache.get(&root_key) {
+            return cached;
+        }
+        let mut seen: HashSet<StorageKey> = HashSet::new();
+        let mut stack = vec![val];
+        let mut total_cells: u64 = 1;
+        let mut shared_cells: u64 = 0;
+        let mut node_count: u64 = 0;
+        while let Some(cur) = stack.pop() {
+            let (Some(k), payload_cells, children) = storage_shape(cur) else {
+                continue;
+            };
+            if !seen.insert(k) {
+                continue;
+            }
+            node_count += 1;
+            total_cells = total_cells.saturating_add(payload_cells);
+            if ledger.references_of(k) > 1 {
+                shared_cells = shared_cells.saturating_add(payload_cells);
+            }
+            for child in children {
+                if storage_key(child).is_some() {
+                    stack.push(child);
+                }
+            }
+        }
+        let result = (total_cells, shared_cells, node_count);
+        root_cache.insert(root_key, result);
+        result
+    };
+
+    let mut binding_rows: Vec<(u64, serde_json::Value)> = Vec::new();
+    let mut frame_rows: Vec<serde_json::Value> = Vec::new();
+    for (depth, function, block, ip, values) in frames {
+        let mut frame_max_binding_cells: u64 = 0;
+        let mut frame_aggregate_bindings: usize = 0;
+        for (binding, val) in values.iter() {
+            if storage_key(val).is_some() {
+                frame_aggregate_bindings += 1;
+                let (unique_cells, shared_cells, node_count) = measure_root(val);
+                frame_max_binding_cells = frame_max_binding_cells.max(unique_cells);
+                binding_rows.push((
+                    unique_cells,
+                    serde_json::json!({
+                        "frame_depth": depth,
+                        "function": function,
+                        "block": block,
+                        "binding": binding,
+                        "kind": val.kind_tag(),
+                        "type_label": value_type_label(val),
+                        "top_level_len": value_top_len(val),
+                        "unique_cells": unique_cells,
+                        "shared_cells": shared_cells,
+                        "exclusive_cells": unique_cells.saturating_sub(shared_cells),
+                        "storage_nodes": node_count,
+                        "root_refcount": storage_key(val).map_or(0, |k| ledger.references_of(k)),
+                    }),
+                ));
+            }
+        }
+        frame_rows.push(serde_json::json!({
+            "depth": depth,
+            "function": function,
+            "block": block,
+            "ip": ip,
+            "live_bindings": values.len(),
+            "aggregate_bindings": frame_aggregate_bindings,
+            "largest_binding_cells": frame_max_binding_cells,
+        }));
+    }
+
+    binding_rows.sort_by(|a, b| b.0.cmp(&a.0));
+    let top_bindings: Vec<serde_json::Value> = binding_rows
+        .into_iter()
+        .take(20)
+        .map(|(_, row)| row)
+        .collect();
+
+    let mut type_rows: Vec<(u64, String, u64, u64)> = by_type
+        .into_iter()
+        .map(|(label, (nodes, cells, shared))| (cells, label, nodes, shared))
+        .collect();
+    type_rows.sort_by(|a, b| b.0.cmp(&a.0));
+    let top_storage_types: Vec<serde_json::Value> = type_rows
+        .into_iter()
+        .take(20)
+        .map(|(cells, label, nodes, shared)| {
+            serde_json::json!({
+                "type_label": label,
+                "payload_cells": cells,
+                "storage_nodes": nodes,
+                "shared_storage_nodes": shared,
+            })
+        })
+        .collect();
+
+    serde_json::json!({
+        "accounting_check": {
+            "ledger_cells": ledger_cells,
+            "ledger_storage_nodes": ledger.storage_node_count(),
+            "reachable_root_bindings": reachable_root_bindings,
+            "reachable_unique_storage_nodes": global_seen.len(),
+            "reachable_unique_cells": reachable_unique_cells,
+            "shared_storage_nodes": shared_storage_nodes,
+            "shared_payload_cells": shared_payload_cells,
+            "ledger_matches_reachable": ledger_cells == reachable_unique_cells,
+            "ledger_minus_reachable": ledger_cells as i128 - reachable_unique_cells as i128,
+            "storage_nodes_match": ledger.storage_node_count() == global_seen.len(),
+        },
+        "call_stack_depth": frame_rows.len(),
+        "call_stack_top": frame_rows.into_iter().rev().take(32).collect::<Vec<_>>(),
+        "top_retained_bindings": top_bindings,
+        "top_storage_types": top_storage_types,
+    })
 }
 
 #[cfg(test)]

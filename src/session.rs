@@ -19,8 +19,27 @@ use std::sync::OnceLock;
 const REQUEST_POLICY_ARTIFACT: &[u8] =
     include_bytes!("../native/mncs/vm/request_policy.artifact.json");
 pub(crate) const REQUEST_POLICY_MODULE: &str = "mncs.vm.request_policy.v1";
-const REQUEST_POLICY_FUNCTION: &str = "resolve_request_policy";
+const REQUEST_POLICY_WORKLOAD_FUNCTION: &str = "resolve_request_policy_for_workload";
 const MAX_NATIVE_RESOURCE_OVERRIDES: usize = 5;
+
+/// Bounded workload profile admitted by the VM's native request policy.
+/// `Standard` enforces the ordinary 10M-cell default; `Compiler` admits
+/// an explicit bounded 30M-cell ceiling for hosted compiler workloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WorkloadProfile {
+    #[default]
+    Standard,
+    Compiler,
+}
+
+impl WorkloadProfile {
+    fn policy_code(self) -> u64 {
+        match self {
+            Self::Standard => 0,
+            Self::Compiler => 1,
+        }
+    }
+}
 static REQUEST_POLICY_ADMITTED: OnceLock<Result<Admitted, String>> = OnceLock::new();
 
 pub(crate) fn native_policy_artifact() -> Result<&'static Admitted, String> {
@@ -64,7 +83,15 @@ impl CallSpec {
         request: mncs_model::ExecutionRequest,
         override_envelope: Option<&ResourceEnvelope>,
     ) -> Result<Self, String> {
-        let policy = execute_native_request_policy(&request, override_envelope)?;
+        Self::from_request_with_workload(request, override_envelope, WorkloadProfile::Standard)
+    }
+
+    pub fn from_request_with_workload(
+        request: mncs_model::ExecutionRequest,
+        override_envelope: Option<&ResourceEnvelope>,
+        workload: WorkloadProfile,
+    ) -> Result<Self, String> {
+        let policy = execute_native_request_policy(&request, override_envelope, workload)?;
         if policy.usage.effects != 0 {
             return Err("native request policy attempted an effect".into());
         }
@@ -102,6 +129,7 @@ impl CallSpec {
 fn execute_native_request_policy(
     request: &mncs_model::ExecutionRequest,
     override_envelope: Option<&ResourceEnvelope>,
+    workload: WorkloadProfile,
 ) -> Result<NativePolicyOutput, String> {
     use mncs_model::{EffectExecutionPolicy, ExecutionValue, IntegerType};
     use std::sync::Arc;
@@ -192,6 +220,7 @@ fn execute_native_request_policy(
         dimensions,
         dimension_lengths,
         dimension_values,
+        wire_u64(workload.policy_code()),
     ];
     let capabilities = CapabilityEnv::empty();
     let engine = Engine::new(
@@ -226,7 +255,7 @@ fn execute_native_request_policy(
     let executed = engine.run(
         CallTarget::ByName {
             module: REQUEST_POLICY_MODULE.to_owned(),
-            name: REQUEST_POLICY_FUNCTION.to_owned(),
+            name: REQUEST_POLICY_WORKLOAD_FUNCTION.to_owned(),
         },
         arguments
             .into_iter()

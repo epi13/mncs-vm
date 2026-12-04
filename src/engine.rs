@@ -1036,6 +1036,70 @@ impl<'a> Engine<'a> {
     /// Single choke point for terminal outcomes. Observed runs emit
     /// terminal events here and suspend before finalizing abnormal
     /// outcomes when armed; unobserved runs finish identically.
+    fn maybe_write_cell_peak_report(&self, parts: &LiveParts, outcome: &Outcome) {
+        if !matches!(outcome, Outcome::BudgetExhausted { dimension } if dimension == "memory_cells") {
+            return;
+        }
+        let Ok(report_path) = std::env::var("MNCS_VM_CELL_PEAK_REPORT") else {
+            return;
+        };
+        if report_path.is_empty() {
+            return;
+        }
+        let mut frames: Vec<(usize, String, String, usize, &BTreeMap<String, Value>)> =
+            Vec::with_capacity(parts.stack.len() + 1);
+        for (depth, caller) in parts.stack.iter().enumerate() {
+            let fn_name = self.module.functions[caller.frame.function]
+                .semantic_identity
+                .0
+                .clone();
+            frames.push((
+                depth,
+                fn_name,
+                caller.frame.block.clone(),
+                caller.frame.ip,
+                &caller.frame.values,
+            ));
+        }
+        let active_fn = self.module.functions[parts.frame.function]
+            .semantic_identity
+            .0
+            .clone();
+        let active_inst = self.blocks[parts.frame.function]
+            .get(&parts.frame.block)
+            .and_then(|&b_idx| {
+                self.module.functions[parts.frame.function].blocks[b_idx]
+                    .instructions
+                    .get(parts.frame.ip)
+            })
+            .map(|inst| instruction_tag(&inst.kind))
+            .unwrap_or("terminator");
+        frames.push((
+            parts.stack.len(),
+            active_fn.clone(),
+            parts.frame.block.clone(),
+            parts.frame.ip,
+            &parts.frame.values,
+        ));
+        let analysis = crate::value::analyze_live_frames(&frames, &parts.state.value_cells);
+        let doc = serde_json::json!({
+            "schema_version": "mncs.vm.cell-peak-report/1",
+            "outcome": outcome,
+            "active_location": {
+                "function": active_fn,
+                "block": parts.frame.block,
+                "ip": parts.frame.ip,
+                "instruction_tag": active_inst,
+            },
+            "usage": parts.state.usage,
+            "usage_matches_ledger": parts.state.usage.memory_cells == parts.state.value_cells.cells(),
+            "analysis": analysis,
+        });
+        if let Ok(text) = serde_json::to_string_pretty(&doc) {
+            let _ = std::fs::write(&report_path, text);
+        }
+    }
+
     fn terminal(
         &self,
         parts: &mut LiveParts,
@@ -1043,6 +1107,7 @@ impl<'a> Engine<'a> {
         outcome: Outcome,
     ) -> DriveExit {
         let Some(driver) = dbg else {
+            self.maybe_write_cell_peak_report(parts, &outcome);
             return DriveExit::Finished(outcome);
         };
         let mut terminal_outcome = outcome;
