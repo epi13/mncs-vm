@@ -331,7 +331,8 @@ mod request_policy_tests {
 
     #[test]
     fn native_policy_execution_stays_within_its_bounded_workload() {
-        let execution = execute_native_request_policy(&request(), None).unwrap();
+        let execution =
+            execute_native_request_policy(&request(), None, WorkloadProfile::Standard).unwrap();
         assert_eq!(execution.status, 0);
         assert_eq!(execution.envelope.limit_of("steps"), Some(41));
         assert_eq!(execution.envelope.limit_of("call_depth"), Some(1024));

@@ -21,6 +21,7 @@ pub mod capability;
 pub mod debug;
 pub mod engine;
 pub mod evidence;
+mod fast_engine;
 pub mod harness;
 pub mod outcome;
 mod outcome_policy;

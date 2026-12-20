@@ -726,3 +726,80 @@ fn retained_session_refuses_bad_frames_and_resets_each_call_budget() {
     assert!(child.wait().unwrap().success());
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn batch_workers_match_single_worker_and_reference_engine_byte_for_byte() {
+    let stamp = std::process::id();
+    let artifact_path = std::env::temp_dir().join(format!("mncs-vm-cli-w-{stamp}.json"));
+    let compile = Command::new(bin())
+        .args([
+            "compile",
+            &corpus("arith.mncs"),
+            "--output",
+            artifact_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("spawn mncs-vm compile");
+    assert!(compile.status.success());
+
+    let calls_path = std::env::temp_dir().join(format!("mncs-vm-cli-w-calls-{stamp}.json"));
+    let out_w1 = std::env::temp_dir().join(format!("mncs-vm-cli-w1-{stamp}.json"));
+    let out_w4 = std::env::temp_dir().join(format!("mncs-vm-cli-w4-{stamp}.json"));
+    let out_ref = std::env::temp_dir().join(format!("mncs-vm-cli-wref-{stamp}.json"));
+
+    let mut calls = Vec::new();
+    for index in 0..32 {
+        calls.push(serde_json::json!({
+            "id": format!("add-{index}"),
+            "request": {"schema_version":"0.1", "target":{"module":"mncs.vmcorpus.arith.v1","function":"add2"}, "step_budget":12345, "arguments":[int_arg(index),int_arg(index * 3)]}
+        }));
+    }
+    calls.push(serde_json::json!({
+        "id": "bogus",
+        "request": {"schema_version":"0.1", "target":{"module":"mncs.vmcorpus.arith.v1","function":"missing"}, "step_budget":12345, "arguments":[]}
+    }));
+    std::fs::write(&calls_path, serde_json::to_string(&calls).unwrap()).unwrap();
+
+    for (out_path, workers, ref_mode) in [
+        (&out_w1, "1", false),
+        (&out_w4, "4", false),
+        (&out_ref, "1", true),
+    ] {
+        let mut cmd = Command::new(bin());
+        cmd.args([
+            "batch",
+            "--artifact",
+            artifact_path.to_str().unwrap(),
+            "--calls",
+            calls_path.to_str().unwrap(),
+            "--output",
+            out_path.to_str().unwrap(),
+            "--workers",
+            workers,
+        ]);
+        if ref_mode {
+            cmd.env("MNCS_VM_REFERENCE_ENGINE", "1");
+        }
+        let status = cmd.output().expect("spawn mncs-vm batch");
+        assert!(
+            status.status.success(),
+            "{}",
+            String::from_utf8_lossy(&status.stdout)
+        );
+    }
+
+    let bytes_w1 = std::fs::read(&out_w1).unwrap();
+    let bytes_w4 = std::fs::read(&out_w4).unwrap();
+    let bytes_ref = std::fs::read(&out_ref).unwrap();
+    assert_eq!(bytes_w1, bytes_w4, "workers=4 output diverged from workers=1");
+    assert_eq!(
+        bytes_w1, bytes_ref,
+        "fast_engine output diverged from reference engine"
+    );
+
+    let _ = std::fs::remove_file(artifact_path);
+    let _ = std::fs::remove_file(calls_path);
+    let _ = std::fs::remove_file(out_w1);
+    let _ = std::fs::remove_file(out_w4);
+    let _ = std::fs::remove_file(out_ref);
+}

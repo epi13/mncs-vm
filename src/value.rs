@@ -39,6 +39,15 @@ impl RecordStorage {
             .and_then(|idx| self.values.get(idx))
     }
 
+    #[inline]
+    pub fn field_arc(&self, name: &Arc<str>) -> Option<&Value> {
+        self.shape
+            .field_names
+            .iter()
+            .position(|candidate| Arc::ptr_eq(candidate, name) || candidate.as_ref() == name.as_ref())
+            .and_then(|idx| self.values.get(idx))
+    }
+
     pub fn fields(&self) -> impl Iterator<Item = (&str, &Value)> {
         self.shape
             .field_names
@@ -80,6 +89,15 @@ impl FiniteStorage {
             .field_names
             .iter()
             .position(|candidate| candidate.as_ref() == name)
+            .and_then(|idx| self.values.get(idx))
+    }
+
+    #[inline]
+    pub fn field_arc(&self, name: &Arc<str>) -> Option<&Value> {
+        self.shape
+            .field_names
+            .iter()
+            .position(|candidate| Arc::ptr_eq(candidate, name) || candidate.as_ref() == name.as_ref())
             .and_then(|idx| self.values.get(idx))
     }
 
@@ -158,6 +176,38 @@ impl ShapeInterner {
 
 thread_local! {
     static SHAPE_INTERNER: RefCell<ShapeInterner> = RefCell::new(ShapeInterner::default());
+}
+
+pub(crate) fn intern_str(text: &str) -> Arc<str> {
+    SHAPE_INTERNER.with(|interner| interner.borrow_mut().intern_str(text))
+}
+
+pub(crate) fn intern_record_shape(
+    type_id: &str,
+    name: &str,
+    field_names: &[&str],
+) -> Arc<RecordShape> {
+    SHAPE_INTERNER.with(|interner| {
+        interner
+            .borrow_mut()
+            .intern_record(type_id, name, field_names.iter().copied())
+    })
+}
+
+pub(crate) fn intern_finite_shape(
+    type_id: &str,
+    variant_id: &str,
+    discriminant: u32,
+    field_names: &[&str],
+) -> Arc<FiniteShape> {
+    SHAPE_INTERNER.with(|interner| {
+        interner.borrow_mut().intern_finite(
+            type_id,
+            variant_id,
+            discriminant,
+            field_names.iter().copied(),
+        )
+    })
 }
 
 impl serde::Serialize for RecordStorage {
@@ -265,6 +315,52 @@ pub(crate) struct StorageKey {
     address: usize,
 }
 
+#[derive(Default)]
+struct FxHasher(u64);
+
+impl std::hash::Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517cc1b727220a95);
+        }
+    }
+
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517cc1b727220a95);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.0 = (self.0.rotate_left(5) ^ (i as u64)).wrapping_mul(0x517cc1b727220a95);
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct FxBuildHasher;
+
+impl std::hash::BuildHasher for FxBuildHasher {
+    type Hasher = FxHasher;
+    #[inline]
+    fn build_hasher(&self) -> FxHasher {
+        FxHasher(0)
+    }
+}
+
+#[inline]
+pub(crate) fn is_scalar_value(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::Integer { .. } | Value::Boolean(_) | Value::Byte(_) | Value::FloatBits(_)
+    )
+}
+
 #[derive(Debug)]
 struct StorageNode {
     references: u64,
@@ -279,10 +375,11 @@ struct StorageNode {
 #[derive(Debug, Default)]
 pub(crate) struct ValueCellAccounting {
     cells: u64,
-    storage: HashMap<StorageKey, StorageNode>,
+    storage: HashMap<StorageKey, StorageNode, FxBuildHasher>,
 }
 
 impl ValueCellAccounting {
+    #[inline]
     pub(crate) fn cells(&self) -> u64 {
         self.cells
     }
@@ -295,20 +392,50 @@ impl ValueCellAccounting {
         self.storage.get(&key).map_or(0, |node| node.references)
     }
 
+    #[inline]
     pub(crate) fn acquire(&mut self, value: &Value) -> u64 {
+        if is_scalar_value(value) {
+            self.cells = self.cells.saturating_add(1);
+            return 1;
+        }
         let before = self.cells;
         self.cells = self.cells.saturating_add(1);
         self.acquire_storage_for(value);
         self.cells.saturating_sub(before)
     }
 
+    #[inline]
     pub(crate) fn release(&mut self, value: &Value) -> u64 {
+        if is_scalar_value(value) {
+            self.cells = self.cells.saturating_sub(1);
+            return 1;
+        }
         let before = self.cells;
         self.cells = self.cells.saturating_sub(1);
         if let Some(key) = storage_key(value) {
             self.release_storage(key);
         }
         before.saturating_sub(self.cells)
+    }
+
+    #[inline]
+    pub(crate) fn replace(&mut self, old: Option<&Value>, new: &Value) {
+        if is_scalar_value(new) {
+            if let Some(prev) = old {
+                if is_scalar_value(prev) {
+                    return;
+                }
+                self.cells = self.cells.saturating_add(1);
+                self.release(prev);
+                return;
+            }
+            self.cells = self.cells.saturating_add(1);
+            return;
+        }
+        self.acquire(new);
+        if let Some(prev) = old {
+            self.release(prev);
+        }
     }
 
     fn acquire_storage_for(&mut self, value: &Value) {

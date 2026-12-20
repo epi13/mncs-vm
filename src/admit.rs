@@ -7,6 +7,7 @@
 //! a stringly exit code.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
 use thiserror::Error;
 
 use crate::artifact::{
@@ -59,6 +60,9 @@ pub struct Admitted {
     pub(crate) execution_blocks: Vec<BTreeMap<String, usize>>,
     /// Strictly nested regions reset at each outer activation.
     pub(crate) execution_nested_iterations: Vec<Vec<Vec<usize>>>,
+    /// Lazily compiled dense-slot functions for unobserved fast execution,
+    /// shared immutably across sessions and worker threads.
+    pub(crate) compiled_functions: Arc<Vec<OnceLock<crate::fast_engine::CompiledFunction>>>,
 }
 
 impl Admitted {
@@ -418,6 +422,7 @@ fn admit_after_compatibility(artifact: VmArtifact) -> Result<Admitted, Admission
                 .collect()
         })
         .collect();
+    let compiled_functions = Arc::new((0..ssa.functions.len()).map(|_| OnceLock::new()).collect());
     Ok(Admitted {
         artifact,
         by_name,
@@ -427,5 +432,6 @@ fn admit_after_compatibility(artifact: VmArtifact) -> Result<Admitted, Admission
         execution_functions,
         execution_blocks,
         execution_nested_iterations,
+        compiled_functions,
     })
 }

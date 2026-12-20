@@ -667,6 +667,7 @@ fn cmd_batch(argv: &[String]) -> i32 {
     let mut output_path: Option<PathBuf> = None;
     let mut envelope_path: Option<PathBuf> = None;
     let mut workload_profile = mncs_vm::session::WorkloadProfile::Standard;
+    let mut workers: usize = 1;
     let mut index = 0;
     while index < argv.len() {
         match argv[index].as_str() {
@@ -714,6 +715,22 @@ fn cmd_batch(argv: &[String]) -> i32 {
                     }
                     None => {
                         return usage_error("batch --workload-profile needs standard or compiler");
+                    }
+                }
+            }
+            "--workers" => {
+                index += 1;
+                match argv.get(index).and_then(|s| s.parse::<usize>().ok()) {
+                    Some(n) if (1..=64).contains(&n) => {
+                        workers = n;
+                    }
+                    Some(n) => {
+                        return usage_error(&format!(
+                            "batch --workers must be between 1 and 64, got {n}"
+                        ));
+                    }
+                    None => {
+                        return usage_error("batch --workers needs an integer between 1 and 64");
                     }
                 }
             }
@@ -801,7 +818,7 @@ fn cmd_batch(argv: &[String]) -> i32 {
         summary: BatchSummaryView,
     }
 
-    let mut results = Vec::with_capacity(calls.len());
+    let mut specs = Vec::with_capacity(calls.len());
     for call in calls.iter() {
         let spec = match CallSpec::from_request_with_workload(
             call.request.clone(),
@@ -811,14 +828,55 @@ fn cmd_batch(argv: &[String]) -> i32 {
             Ok(spec) => spec,
             Err(reason) => return run_error(&format!("call {}: {reason}", call.id)),
         };
-        let (outcome, mut record) = session.call(&caps, spec);
-        // Batch drops the argument echo: the caller holds the request
-        // stream and joins on id, so retaining 256-element blobs per
-        // result would bloat large batches ~10x for no evidence.
-        // Drop arguments immediately and stream the typed record directly
-        // to JSON without materializing a serde_json::Value DOM tree.
-        record.arguments.clear();
-        record.arguments.shrink_to_fit();
+        specs.push((call.id.clone(), spec));
+    }
+
+    let mut results = Vec::with_capacity(specs.len());
+    if workers <= 1 || specs.len() <= 1 {
+        for (id, spec) in specs {
+            let (outcome, mut record) = session.call(&caps, spec);
+            // Batch drops the argument echo: the caller holds the request
+            // stream and joins on id, so retaining 256-element blobs per
+            // result would bloat large batches ~10x for no evidence.
+            record.arguments.clear();
+            record.arguments.shrink_to_fit();
+            results.push((id, outcome, record));
+        }
+    } else {
+        let worker_count = workers.min(specs.len());
+        let next_idx = std::sync::atomic::AtomicUsize::new(0);
+        let slots: Vec<std::sync::Mutex<Option<(String, mncs_vm::outcome::Outcome, mncs_vm::evidence::ExecutionRecord)>>> =
+            (0..specs.len()).map(|_| std::sync::Mutex::new(None)).collect();
+        let spec_slots: Vec<std::sync::Mutex<Option<(String, CallSpec)>>> =
+            specs.into_iter().map(|s| std::sync::Mutex::new(Some(s))).collect();
+        std::thread::scope(|scope| {
+            for _ in 0..worker_count {
+                scope.spawn(|| {
+                    let mut worker_session = Session::open(&admitted);
+                    loop {
+                        let i = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if i >= spec_slots.len() {
+                            break;
+                        }
+                        let (id, spec) = spec_slots[i]
+                            .lock()
+                            .expect("spec lock")
+                            .take()
+                            .expect("unique claim");
+                        let (outcome, mut record) = worker_session.call(&caps, spec);
+                        record.arguments.clear();
+                        record.arguments.shrink_to_fit();
+                        *slots[i].lock().expect("result lock") = Some((id, outcome, record));
+                    }
+                });
+            }
+        });
+        for slot in slots {
+            results.push(slot.into_inner().expect("result lock").expect("completed call"));
+        }
+    }
+
+    for (_, outcome, record) in results.iter() {
         summary_chunk.push(BatchCallFacts {
             outcome_tag: outcome.tag().as_bytes().to_vec(),
             steps: record.usage.steps,
@@ -838,7 +896,6 @@ fn cmd_batch(argv: &[String]) -> i32 {
             };
             summary_chunk.clear();
         }
-        results.push((call.id.clone(), outcome, record));
     }
     if !summary_chunk.is_empty() {
         summary_state = match summarize_batch_chunk(

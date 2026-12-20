@@ -388,6 +388,16 @@ impl<'a> Engine<'a> {
     }
 
     pub fn run(self, target: CallTarget, arguments: Vec<Value>) -> EngineResult {
+        if std::env::var_os("MNCS_VM_REFERENCE_ENGINE").is_none() {
+            return crate::fast_engine::run_fast(
+                self.admitted,
+                self.module,
+                &self.envelope,
+                self.caps,
+                target,
+                arguments,
+            );
+        }
         let finish = |state: &State, outcome: Outcome| EngineResult {
             outcome,
             returned: state.completed.clone(),
