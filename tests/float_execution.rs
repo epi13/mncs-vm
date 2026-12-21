@@ -126,3 +126,69 @@ fn stage_c1_binary64_corpus_matches_independent_vectors_and_language_oracle() {
         );
     }
 }
+
+#[test]
+fn float_intrinsics_sin_cos_neg_match_language_oracle() {
+    let source = r#"mncs 0.18;
+module mncs.test.float_intrinsics.v1;
+
+fn eval_sin(x: f64) -> (result: f64) {
+    return sin(x);
+}
+
+fn eval_cos(x: f64) -> (result: f64) {
+    return cos(x);
+}
+
+fn eval_neg(x: f64) -> (result: f64) {
+    return neg(x);
+}
+"#;
+    let (program, admitted) =
+        harness::compile_direct(source, "float_intrinsics.mncs").expect("compile float intrinsics");
+    let capabilities = CapabilityEnv::empty();
+    let test_inputs: &[(&str, f64)] = &[
+        ("eval_sin", 0.0),
+        ("eval_sin", 1.5707963267948966),
+        ("eval_sin", -0.5),
+        ("eval_cos", 0.0),
+        ("eval_cos", 3.141592653589793),
+        ("eval_neg", 0.0),
+        ("eval_neg", -0.0),
+        ("eval_neg", 42.25),
+        ("eval_sin", f64::NAN),
+        ("eval_cos", f64::INFINITY),
+        ("eval_neg", f64::NEG_INFINITY),
+    ];
+    for &(func, x) in test_inputs {
+        let req = mncs_model::ExecutionRequest {
+            schema_version: "0.1".to_owned(),
+            target: mncs_model::ExecutionTarget {
+                module: "mncs.test.float_intrinsics.v1".to_owned(),
+                function: func.to_owned(),
+            },
+            arguments: vec![mncs_model::ExecutionValue::Float {
+                bits: x.to_bits(),
+                ty: mncs_model::FloatType::f64(),
+            }],
+            type_arguments: Vec::new(),
+            step_budget: 1000,
+            call_depth_budget: None,
+            host_grants: Default::default(),
+            policy: Default::default(),
+        };
+        let oracle = mncs_model::execute_ssa(&program, &req);
+        let spec = CallSpec::from_request(req, None).expect("call spec");
+        let mut session = Session::open(&admitted);
+        let (outcome, record) = session.call(&capabilities, spec);
+        if x.is_finite() {
+            assert_eq!(oracle.status, mncs_model::ExecutionStatus::Returned);
+            assert_eq!(outcome, Outcome::Completed);
+            let returned: Vec<_> = record.returned.iter().map(to_wire).collect();
+            assert_eq!(returned, oracle.returned, "{func}({x}) diverged from oracle");
+        } else {
+            assert_eq!(oracle.status, mncs_model::ExecutionStatus::RuntimeFailure);
+            assert_eq!(outcome.tag(), "program_failure", "{func}({x}) must trap");
+        }
+    }
+}

@@ -6,6 +6,7 @@
 //! so the engine core never imports compiler types.
 
 use std::cell::RefCell;
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -46,6 +47,16 @@ impl RecordStorage {
             .iter()
             .position(|candidate| Arc::ptr_eq(candidate, name) || candidate.as_ref() == name.as_ref())
             .and_then(|idx| self.values.get(idx))
+    }
+
+    #[inline]
+    pub fn field_arc_hint(&self, hint: usize, name: &Arc<str>) -> Option<&Value> {
+        if let Some(candidate) = self.shape.field_names.get(hint) {
+            if Arc::ptr_eq(candidate, name) || candidate.as_ref() == name.as_ref() {
+                return self.values.get(hint);
+            }
+        }
+        self.field_arc(name)
     }
 
     pub fn fields(&self) -> impl Iterator<Item = (&str, &Value)> {
@@ -99,6 +110,16 @@ impl FiniteStorage {
             .iter()
             .position(|candidate| Arc::ptr_eq(candidate, name) || candidate.as_ref() == name.as_ref())
             .and_then(|idx| self.values.get(idx))
+    }
+
+    #[inline]
+    pub fn field_arc_hint(&self, hint: usize, name: &Arc<str>) -> Option<&Value> {
+        if let Some(candidate) = self.shape.field_names.get(hint) {
+            if Arc::ptr_eq(candidate, name) || candidate.as_ref() == name.as_ref() {
+                return self.values.get(hint);
+            }
+        }
+        self.field_arc(name)
     }
 
     pub fn payload(&self) -> impl Iterator<Item = (&str, &Value)> {
@@ -361,13 +382,6 @@ pub(crate) fn is_scalar_value(value: &Value) -> bool {
     )
 }
 
-#[derive(Debug)]
-struct StorageNode {
-    references: u64,
-    payload_cells: u64,
-    children: Box<[StorageKey]>,
-}
-
 /// Counts roots per binding while counting each live Arc-backed payload
 /// once. Edges inside a shared payload are registered only while that
 /// payload is live, so aliases and projections do not multiply recursive
@@ -375,7 +389,7 @@ struct StorageNode {
 #[derive(Debug, Default)]
 pub(crate) struct ValueCellAccounting {
     cells: u64,
-    storage: HashMap<StorageKey, StorageNode, FxBuildHasher>,
+    storage: HashMap<StorageKey, u64, FxBuildHasher>,
 }
 
 impl ValueCellAccounting {
@@ -389,7 +403,7 @@ impl ValueCellAccounting {
     }
 
     pub(crate) fn references_of(&self, key: StorageKey) -> u64 {
-        self.storage.get(&key).map_or(0, |node| node.references)
+        self.storage.get(&key).copied().unwrap_or(0)
     }
 
     #[inline]
@@ -412,10 +426,21 @@ impl ValueCellAccounting {
         }
         let before = self.cells;
         self.cells = self.cells.saturating_sub(1);
-        if let Some(key) = storage_key(value) {
-            self.release_storage(key);
-        }
+        self.release_storage_for(value);
         before.saturating_sub(self.cells)
+    }
+
+    #[inline]
+    pub(crate) fn replace_scalar(&mut self, old: Option<&Value>) {
+        if let Some(prev) = old {
+            if is_scalar_value(prev) {
+                return;
+            }
+            self.cells = self.cells.saturating_add(1);
+            self.release(prev);
+        } else {
+            self.cells = self.cells.saturating_add(1);
+        }
     }
 
     #[inline]
@@ -442,42 +467,43 @@ impl ValueCellAccounting {
         let (Some(key), payload_cells, children) = storage_shape(value) else {
             return;
         };
-        if let Some(node) = self.storage.get_mut(&key) {
-            node.references = node.references.saturating_add(1);
-            return;
+        match self.storage.entry(key) {
+            Entry::Occupied(mut entry) => {
+                *entry.get_mut() = entry.get().saturating_add(1);
+                return;
+            }
+            Entry::Vacant(entry) => {
+                entry.insert(1);
+            }
         }
-
-        let child_keys = children
-            .iter()
-            .filter_map(|child| storage_key(child))
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
-        self.storage.insert(
-            key,
-            StorageNode {
-                references: 1,
-                payload_cells,
-                children: child_keys,
-            },
-        );
         self.cells = self.cells.saturating_add(payload_cells);
         for child in children {
-            self.acquire_storage_for(child);
+            if !is_scalar_value(child) {
+                self.acquire_storage_for(child);
+            }
         }
     }
 
-    fn release_storage(&mut self, key: StorageKey) {
-        let Some(node) = self.storage.get_mut(&key) else {
+    fn release_storage_for(&mut self, value: &Value) {
+        let (Some(key), payload_cells, children) = storage_shape(value) else {
             return;
         };
-        if node.references > 1 {
-            node.references -= 1;
-            return;
+        match self.storage.entry(key) {
+            Entry::Occupied(mut entry) => {
+                let refs = *entry.get();
+                if refs > 1 {
+                    *entry.get_mut() = refs - 1;
+                    return;
+                }
+                entry.remove();
+            }
+            Entry::Vacant(_) => return,
         }
-        let node = self.storage.remove(&key).expect("storage node exists");
-        self.cells = self.cells.saturating_sub(node.payload_cells);
-        for child in node.children.iter().copied() {
-            self.release_storage(child);
+        self.cells = self.cells.saturating_sub(payload_cells);
+        for child in children {
+            if !is_scalar_value(child) {
+                self.release_storage_for(child);
+            }
         }
     }
 }

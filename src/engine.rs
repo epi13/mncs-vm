@@ -20,8 +20,8 @@
 //! SequenceProject, SequenceLength, SequenceReplace, SequenceCopy,
 //! ViewConstruct, ViewNarrow, BoundCheck, Convert (integer/boolean/byte/float scalar edges), Call, Effect
 //! (recorded), HostCall (provider-dispatched), Return, Branch,
-//! ConditionalBranch, Failure. FloatIntrinsic and RuntimeCheck remain
-//! unsupported; RuntimeCheck is unsupported upstream as well.
+//! ConditionalBranch, Failure. RuntimeCheck remains unsupported
+//! (upstream as well). FloatIntrinsic supports `sin`, `cos`, and `neg`.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1444,6 +1444,44 @@ impl<'a> Engine<'a> {
                     return halt_program("float comparison trapped on a non-finite input");
                 };
                 emit(&mut state.value_cells, frame, Value::Boolean(value));
+                Step::Continue
+            }
+            SsaInstructionKind::FloatIntrinsic { function } => {
+                if !matches!(function.as_str(), "sin" | "cos" | "neg") {
+                    return unsupported(format!("unsupported float intrinsic {function:?}"));
+                }
+                let Some(args) = need(1) else {
+                    return invalid(
+                        "float intrinsic operand was unavailable or not a float value".to_owned(),
+                    );
+                };
+                let Value::FloatBits(bits) = &args[0] else {
+                    return invalid(
+                        "float intrinsic operand was unavailable or not a float value".to_owned(),
+                    );
+                };
+                let input = f64::from_bits(*bits);
+                if !input.is_finite() {
+                    return halt_program(format!(
+                        "float {function} trapped on a non-finite input"
+                    ));
+                }
+                let value = match function.as_str() {
+                    "sin" => input.sin(),
+                    "cos" => input.cos(),
+                    "neg" => -input,
+                    _ => unreachable!(),
+                };
+                if !value.is_finite() {
+                    return halt_program(format!(
+                        "float {function} trapped on a non-finite result"
+                    ));
+                }
+                emit(
+                    &mut state.value_cells,
+                    frame,
+                    Value::FloatBits(value.to_bits()),
+                );
                 Step::Continue
             }
             SsaInstructionKind::BooleanOp { operator } => {

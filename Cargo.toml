@@ -28,3 +28,7 @@ toml = "0.8"
 
 [dev-dependencies]
 toml = "0.8"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

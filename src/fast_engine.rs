@@ -62,6 +62,13 @@ enum FloatOp {
 }
 
 #[derive(Debug, Clone, Copy)]
+enum FloatIntrinsicOp {
+    Sin,
+    Cos,
+    Neg,
+}
+
+#[derive(Debug, Clone, Copy)]
 enum BoolOp {
     And,
     Or,
@@ -128,6 +135,12 @@ enum CompiledInst {
         lhs: Option<u32>,
         rhs: Option<u32>,
     },
+    FloatIntrinsic {
+        out: Option<u32>,
+        func: Option<FloatIntrinsicOp>,
+        raw_func: String,
+        input: Option<u32>,
+    },
     BooleanOp {
         out: Option<u32>,
         op: Option<BoolOp>,
@@ -184,11 +197,13 @@ enum CompiledInst {
         out: Option<u32>,
         input: Option<u32>,
         field: Arc<str>,
+        hint_idx: Option<usize>,
     },
     FiniteConstruct {
         out: Option<u32>,
         shape: Option<Arc<FiniteShape>>,
         payload_slots: Box<[u32]>,
+        unit_value: Option<Value>,
         arity_ok: bool,
     },
     FinitePayloadProject {
@@ -198,6 +213,7 @@ enum CompiledInst {
         variant_id: Arc<str>,
         discriminant: u32,
         field: Arc<str>,
+        hint_idx: Option<usize>,
     },
     FiniteIsVariant {
         out: Option<u32>,
@@ -652,12 +668,14 @@ impl CompiledFunction {
 
         let mut slot_of: HashMap<&str, u32> = HashMap::new();
         let mut slot_names: Vec<String> = Vec::new();
+        let mut val_types: HashMap<&str, &BodyType> = HashMap::new();
 
         let mut input_slots = Vec::with_capacity(function.inputs.len());
         let mut input_types = Vec::with_capacity(function.inputs.len());
         for inp in &function.inputs {
             input_slots.push(intern_slot(&mut slot_of, &mut slot_names, &inp.identity.0));
             input_types.push(inp.ty.clone());
+            val_types.insert(inp.identity.0.as_str(), &inp.ty);
         }
 
         // First pass: assign slots to all referenced SSA identities in deterministic order.
@@ -669,12 +687,14 @@ impl CompiledFunction {
             for p in &block.parameters {
                 pslots.push(intern_slot(&mut slot_of, &mut slot_names, &p.identity.0));
                 ptypes.push(p.ty.clone());
+                val_types.insert(p.identity.0.as_str(), &p.ty);
             }
             block_param_slots.push(pslots);
             block_param_types.push(ptypes);
             for inst in &block.instructions {
                 for o in &inst.outputs {
                     let _ = intern_slot(&mut slot_of, &mut slot_names, &o.identity.0);
+                    val_types.insert(o.identity.0.as_str(), &o.ty);
                 }
                 for i in &inst.inputs {
                     let _ = intern_slot(&mut slot_of, &mut slot_names, &i.0);
@@ -965,6 +985,24 @@ impl CompiledFunction {
                             rhs,
                         }
                     }
+                    SsaInstructionKind::FloatIntrinsic { function } => {
+                        let func = match function.as_str() {
+                            "sin" => Some(FloatIntrinsicOp::Sin),
+                            "cos" => Some(FloatIntrinsicOp::Cos),
+                            "neg" => Some(FloatIntrinsicOp::Neg),
+                            _ => None,
+                        };
+                        CompiledInst::FloatIntrinsic {
+                            out,
+                            func,
+                            raw_func: function.clone(),
+                            input: if inst.inputs.len() == 1 {
+                                in_slot(0)
+                            } else {
+                                None
+                            },
+                        }
+                    }
                     SsaInstructionKind::BooleanOp { operator } => {
                         let op = match operator.as_str() {
                             "and" => Some(BoolOp::And),
@@ -1128,6 +1166,23 @@ impl CompiledFunction {
                         }
                     }
                     SsaInstructionKind::RecordProject { field, .. } => {
+                        let hint_idx = inst
+                            .inputs
+                            .first()
+                            .and_then(|inp| val_types.get(inp.0.as_str()).copied())
+                            .and_then(|ty| match ty {
+                                BodyType::Record { identity, .. } => module
+                                    .record_types
+                                    .iter()
+                                    .find(|r| r.identity == *identity)
+                                    .and_then(|r| {
+                                        let mut names: Vec<&str> =
+                                            r.fields.iter().map(|(n, _)| n.as_str()).collect();
+                                        names.sort_unstable();
+                                        names.iter().position(|&n| n == field.as_str())
+                                    }),
+                                _ => None,
+                            });
                         CompiledInst::RecordProject {
                             out,
                             input: if inst.inputs.len() == 1 {
@@ -1136,6 +1191,7 @@ impl CompiledFunction {
                                 None
                             },
                             field: intern_str(field),
+                            hint_idx,
                         }
                     }
                     SsaInstructionKind::FiniteConstruct {
@@ -1159,10 +1215,19 @@ impl CompiledFunction {
                                 .iter()
                                 .map(|inp| slot_of[inp.0.as_str()])
                                 .collect();
+                            let unit_value = if payload_slots.is_empty() {
+                                Some(Value::Finite(Arc::new(FiniteStorage {
+                                    shape: Arc::clone(&shape),
+                                    values: Box::new([]),
+                                })))
+                            } else {
+                                None
+                            };
                             CompiledInst::FiniteConstruct {
                                 out,
                                 shape: Some(shape),
                                 payload_slots,
+                                unit_value,
                                 arity_ok: true,
                             }
                         } else {
@@ -1170,6 +1235,7 @@ impl CompiledFunction {
                                 out,
                                 shape: None,
                                 payload_slots: Box::new([]),
+                                unit_value: None,
                                 arity_ok,
                             }
                         }
@@ -1179,18 +1245,27 @@ impl CompiledFunction {
                         variant_identity,
                         discriminant,
                         field,
-                    } => CompiledInst::FinitePayloadProject {
-                        out,
-                        input: if inst.inputs.len() == 1 {
-                            in_slot(0)
-                        } else {
-                            None
-                        },
-                        type_id: intern_str(&type_identity.0),
-                        variant_id: intern_str(&variant_identity.0),
-                        discriminant: *discriminant,
-                        field: intern_str(field),
-                    },
+                    } => {
+                        let hint_idx = module
+                            .finite_types
+                            .iter()
+                            .find(|f| f.identity == *type_identity)
+                            .and_then(|f| f.variants.iter().find(|v| v.discriminant == *discriminant))
+                            .and_then(|v| v.payload.iter().position(|(n, _)| n == field));
+                        CompiledInst::FinitePayloadProject {
+                            out,
+                            input: if inst.inputs.len() == 1 {
+                                in_slot(0)
+                            } else {
+                                None
+                            },
+                            type_id: intern_str(&type_identity.0),
+                            variant_id: intern_str(&variant_identity.0),
+                            discriminant: *discriminant,
+                            field: intern_str(field),
+                            hint_idx,
+                        }
+                    }
                     SsaInstructionKind::FiniteIsVariant {
                         type_identity,
                         variant_identity,
@@ -1621,14 +1696,23 @@ struct FastFrame {
 }
 
 impl FastFrame {
+    #[inline]
     fn prepare(&mut self, function: usize, cf: &CompiledFunction) {
         self.function = function;
         self.block = 0;
         self.ip = 0;
-        self.slots.clear();
-        self.slots.resize(cf.num_slots, None);
-        self.occupied_bits.clear();
-        self.occupied_bits.resize(cf.word_count, 0);
+        // Pooled frames always return via `release_all`, so every slot is already
+        // `None` and every `occupied_bits` word is already `0`.
+        if self.slots.len() < cf.num_slots {
+            self.slots.resize(cf.num_slots, None);
+        } else {
+            self.slots.truncate(cf.num_slots);
+        }
+        if self.occupied_bits.len() < cf.word_count {
+            self.occupied_bits.resize(cf.word_count, 0);
+        } else {
+            self.occupied_bits.truncate(cf.word_count);
+        }
         self.iters.clear();
         self.iters.resize(cf.region_bounds.len(), 0);
     }
@@ -1638,6 +1722,15 @@ impl FastFrame {
         let s = slot as usize;
         let old = &mut self.slots[s];
         accounting.replace(old.as_ref(), &value);
+        *old = Some(value);
+        self.occupied_bits[s >> 6] |= 1u64 << (s & 63);
+    }
+
+    #[inline]
+    fn insert_scalar_slot(&mut self, accounting: &mut ValueCellAccounting, slot: u32, value: Value) {
+        let s = slot as usize;
+        let old = &mut self.slots[s];
+        accounting.replace_scalar(old.as_ref());
         *old = Some(value);
         self.occupied_bits[s >> 6] |= 1u64 << (s & 63);
     }
@@ -1949,6 +2042,33 @@ fn bind_entry_fast(
     Ok(())
 }
 
+#[inline]
+fn bind_entry_fast_owned(
+    cf: &CompiledFunction,
+    frame: &mut FastFrame,
+    arguments: &mut Vec<Value>,
+    value_cells: &mut ValueCellAccounting,
+    usage: &mut ResourceUsage,
+    env: &FastEnvelope,
+) -> Result<(), Outcome> {
+    // Caller already verified arity and `value_matches_input` for every argument.
+    for (&slot, value) in cf.input_slots.iter().zip(arguments.drain(..)) {
+        let previous = value_cells.cells();
+        frame.insert_slot(value_cells, slot, value);
+        let cells = value_cells.cells().saturating_sub(previous);
+        if let Err(outcome) = env.note_cells(usage, cells) {
+            frame.remove_slot(value_cells, slot);
+            return Err(outcome);
+        }
+    }
+    if cf.blocks.is_empty() {
+        return Err(Outcome::InvalidRequest {
+            reason: "function has no blocks".to_owned(),
+        });
+    }
+    Ok(())
+}
+
 fn bind_branch_fast(
     cf: &CompiledFunction,
     frame: &mut FastFrame,
@@ -2081,9 +2201,9 @@ pub(crate) fn run_fast(
     }
 
     let mut resumed_mid_block = false;
+    let mut cf = entry_cf;
     let outcome = 'drive: loop {
         let fn_idx = frame.function;
-        let cf = get_compiled(admitted, module, fn_idx);
         let blk_idx = frame.block;
         let block = &cf.blocks[blk_idx];
 
@@ -2132,7 +2252,7 @@ pub(crate) fn run_fast(
                         break 'drive halt_program("non-finite float constant");
                     }
                     if let Some(o) = *out {
-                        frame.insert_slot(&mut value_cells, o, Value::FloatBits(*bits));
+                        frame.insert_scalar_slot(&mut value_cells, o, Value::FloatBits(*bits));
                     }
                     None
                 }
@@ -2203,7 +2323,7 @@ pub(crate) fn run_fast(
                         ));
                     };
                     if let Some(o) = *out {
-                        frame.insert_slot(
+                        frame.insert_scalar_slot(
                             &mut value_cells,
                             o,
                             Value::Integer {
@@ -2256,7 +2376,7 @@ pub(crate) fn run_fast(
                         };
                     };
                     if let Some(o) = *out {
-                        frame.insert_slot(
+                        frame.insert_scalar_slot(
                             &mut value_cells,
                             o,
                             Value::Boolean(eval_cmp_i128(p, *left, *right)),
@@ -2302,7 +2422,7 @@ pub(crate) fn run_fast(
                         ));
                     };
                     if let Some(o) = *out {
-                        frame.insert_slot(&mut value_cells, o, Value::FloatBits(value.to_bits()));
+                        frame.insert_scalar_slot(&mut value_cells, o, Value::FloatBits(value.to_bits()));
                     }
                     None
                 }
@@ -2344,7 +2464,55 @@ pub(crate) fn run_fast(
                         break 'drive halt_program("float comparison trapped on a non-finite input");
                     };
                     if let Some(o) = *out {
-                        frame.insert_slot(&mut value_cells, o, Value::Boolean(value));
+                        frame.insert_scalar_slot(&mut value_cells, o, Value::Boolean(value));
+                    }
+                    None
+                }
+                CompiledInst::FloatIntrinsic {
+                    out,
+                    func,
+                    raw_func,
+                    input,
+                } => {
+                    let Some(fop) = *func else {
+                        break 'drive Outcome::Unsupported {
+                            feature: format!("unsupported float intrinsic {raw_func:?}"),
+                        };
+                    };
+                    let Some(slot) = *input else {
+                        break 'drive Outcome::InvalidRequest {
+                            reason: "float intrinsic operand was unavailable or not a float value"
+                                .to_owned(),
+                        };
+                    };
+                    let Some(Value::FloatBits(bits)) = frame.slots[slot as usize].as_ref() else {
+                        break 'drive Outcome::InvalidRequest {
+                            reason: "float intrinsic operand was unavailable or not a float value"
+                                .to_owned(),
+                        };
+                    };
+                    let x = f64::from_bits(*bits);
+                    if !x.is_finite() {
+                        break 'drive halt_program(format!(
+                            "float {raw_func} trapped on a non-finite input"
+                        ));
+                    }
+                    let value = match fop {
+                        FloatIntrinsicOp::Sin => x.sin(),
+                        FloatIntrinsicOp::Cos => x.cos(),
+                        FloatIntrinsicOp::Neg => -x,
+                    };
+                    if !value.is_finite() {
+                        break 'drive halt_program(format!(
+                            "float {raw_func} trapped on a non-finite result"
+                        ));
+                    }
+                    if let Some(o) = *out {
+                        frame.insert_scalar_slot(
+                            &mut value_cells,
+                            o,
+                            Value::FloatBits(value.to_bits()),
+                        );
                     }
                     None
                 }
@@ -2623,14 +2791,22 @@ pub(crate) fn run_fast(
                     }
                     None
                 }
-                CompiledInst::RecordProject { out, input, field } => {
+                CompiledInst::RecordProject {
+                    out,
+                    input,
+                    field,
+                    hint_idx,
+                } => {
                     let Some(slot) = *input else {
                         break 'drive Outcome::InvalidRequest {
                             reason: "record projection requires one operand".to_owned(),
                         };
                     };
                     let projected = match frame.slots[slot as usize].as_ref() {
-                        Some(Value::Record(storage)) => storage.field_arc(field).cloned(),
+                        Some(Value::Record(storage)) => match *hint_idx {
+                            Some(h) => storage.field_arc_hint(h, field).cloned(),
+                            None => storage.field_arc(field).cloned(),
+                        },
                         _ => {
                             break 'drive Outcome::InvalidRequest {
                                 reason: "record projection operand is not a record".to_owned(),
@@ -2651,6 +2827,7 @@ pub(crate) fn run_fast(
                     out,
                     shape,
                     payload_slots,
+                    unit_value,
                     arity_ok,
                 } => {
                     if !*arity_ok {
@@ -2658,24 +2835,28 @@ pub(crate) fn run_fast(
                             reason: "finite payload count does not match operands".to_owned(),
                         };
                     }
-                    if let (Some(o), Some(shape)) = (*out, shape.as_ref()) {
-                        let mut vals = Vec::with_capacity(payload_slots.len());
-                        for &s in payload_slots.iter() {
-                            let Some(v) = frame.slots[s as usize].clone() else {
-                                break 'drive Outcome::InvalidRequest {
-                                    reason: "finite payload operand was unavailable".to_owned(),
+                    if let Some(o) = *out {
+                        if let Some(uv) = unit_value.as_ref() {
+                            frame.insert_slot(&mut value_cells, o, uv.clone());
+                        } else if let Some(shape) = shape.as_ref() {
+                            let mut vals = Vec::with_capacity(payload_slots.len());
+                            for &s in payload_slots.iter() {
+                                let Some(v) = frame.slots[s as usize].clone() else {
+                                    break 'drive Outcome::InvalidRequest {
+                                        reason: "finite payload operand was unavailable".to_owned(),
+                                    };
                                 };
-                            };
-                            vals.push(v);
+                                vals.push(v);
+                            }
+                            frame.insert_slot(
+                                &mut value_cells,
+                                o,
+                                Value::Finite(Arc::new(FiniteStorage {
+                                    shape: Arc::clone(shape),
+                                    values: vals.into_boxed_slice(),
+                                })),
+                            );
                         }
-                        frame.insert_slot(
-                            &mut value_cells,
-                            o,
-                            Value::Finite(Arc::new(FiniteStorage {
-                                shape: Arc::clone(shape),
-                                values: vals.into_boxed_slice(),
-                            })),
-                        );
                     }
                     None
                 }
@@ -2686,6 +2867,7 @@ pub(crate) fn run_fast(
                     variant_id,
                     discriminant,
                     field,
+                    hint_idx,
                 } => {
                     let Some(slot) = *input else {
                         break 'drive Outcome::InvalidRequest {
@@ -2704,7 +2886,10 @@ pub(crate) fn run_fast(
                                     reason: "payload projection type/variant mismatch".to_owned(),
                                 };
                             }
-                            storage.field_arc(field).cloned()
+                            match *hint_idx {
+                                Some(h) => storage.field_arc_hint(h, field).cloned(),
+                                None => storage.field_arc(field).cloned(),
+                            }
                         }
                         _ => {
                             break 'drive Outcome::InvalidRequest {
@@ -2749,7 +2934,7 @@ pub(crate) fn run_fast(
                         }
                     };
                     if let Some(o) = *out {
-                        frame.insert_slot(&mut value_cells, o, Value::Boolean(matches));
+                        frame.insert_scalar_slot(&mut value_cells, o, Value::Boolean(matches));
                     }
                     None
                 }
@@ -2828,7 +3013,7 @@ pub(crate) fn run_fast(
                     };
                     let len = elements.len() as i128;
                     if let Some(o) = *out {
-                        frame.insert_slot(
+                        frame.insert_scalar_slot(
                             &mut value_cells,
                             o,
                             Value::Integer {
@@ -3066,7 +3251,7 @@ pub(crate) fn run_fast(
                         break 'drive halt_program("bound check failed");
                     }
                     if let Some(o) = *out {
-                        frame.insert_slot(
+                        frame.insert_scalar_slot(
                             &mut value_cells,
                             o,
                             Value::Integer {
@@ -3166,10 +3351,10 @@ pub(crate) fn run_fast(
                     });
                     next_frame.prepare(callee_idx, callee_cf);
                     let mut caller_frame = std::mem::replace(&mut frame, next_frame);
-                    match bind_entry_fast(
+                    match bind_entry_fast_owned(
                         callee_cf,
                         &mut frame,
-                        &scratch_vals,
+                        &mut scratch_vals,
                         &mut value_cells,
                         &mut usage,
                         &env,
@@ -3191,6 +3376,7 @@ pub(crate) fn run_fast(
                                 p.fn_steps[callee_idx] += 1;
                                 p.fn_calls[callee_idx] += 1;
                             }
+                            cf = callee_cf;
                             frame.block = 0;
                             frame.ip = 0;
                             jumped = true;
@@ -3356,51 +3542,80 @@ pub(crate) fn run_fast(
 
         match &block.terminator {
             CompiledTerm::Return { slots } => {
-                let mut returned = Vec::with_capacity(slots.len());
-                for &s in slots.iter() {
-                    let Some(v) = frame.slots[s as usize].clone() else {
+                if !stack.is_empty() && slots.len() == 1 && cf.output_count == 1 {
+                    let s = slots[0] as usize;
+                    let Some(ret_val) = frame.slots[s].clone() else {
                         break 'drive Outcome::InvalidRequest {
                             reason: "return referenced an unavailable value".to_owned(),
                         };
                     };
-                    returned.push(v);
-                }
-                if returned.len() != cf.output_count {
-                    break 'drive Outcome::InvalidRequest {
-                        reason: "return arity does not match function outputs".to_owned(),
-                    };
-                }
-                completed = returned;
-                usage.exit_call();
-                if let Err(outcome) = env.reconcile(&mut usage, value_cells.cells()) {
-                    break 'drive outcome;
-                }
-                if stack.is_empty() {
-                    break 'drive Outcome::Completed;
-                }
-                let mut caller = stack.pop().expect("non-empty stack");
-                if caller.output.is_some() && completed.is_empty() {
-                    stack.push(caller);
-                    break 'drive Outcome::InvalidRequest {
-                        reason: "callee returned no value".to_owned(),
-                    };
-                }
-                caller.frame.ip += 1;
-                if let Some(out_slot) = caller.output {
-                    if let Some(val) = completed.first().cloned() {
+                    usage.exit_call();
+                    if let Err(outcome) = env.reconcile(&mut usage, value_cells.cells()) {
+                        break 'drive outcome;
+                    }
+                    let mut caller = stack.pop().expect("non-empty stack");
+                    caller.frame.ip += 1;
+                    if let Some(out_slot) = caller.output {
                         caller
                             .frame
-                            .insert_slot(&mut value_cells, out_slot, val);
+                            .insert_slot(&mut value_cells, out_slot, ret_val);
                     }
+                    frame.release_all(&mut value_cells);
+                    let old_frame = std::mem::replace(&mut frame, caller.frame);
+                    frame_pool.push(old_frame);
+                    cf = get_compiled(admitted, module, frame.function);
+                    if let Err(outcome) = env.reconcile(&mut usage, value_cells.cells()) {
+                        break 'drive outcome;
+                    }
+                    resumed_mid_block = true;
+                } else {
+                    let mut returned = Vec::with_capacity(slots.len());
+                    for &s in slots.iter() {
+                        let Some(v) = frame.slots[s as usize].clone() else {
+                            break 'drive Outcome::InvalidRequest {
+                                reason: "return referenced an unavailable value".to_owned(),
+                            };
+                        };
+                        returned.push(v);
+                    }
+                    if returned.len() != cf.output_count {
+                        break 'drive Outcome::InvalidRequest {
+                            reason: "return arity does not match function outputs".to_owned(),
+                        };
+                    }
+                    completed = returned;
+                    usage.exit_call();
+                    if let Err(outcome) = env.reconcile(&mut usage, value_cells.cells()) {
+                        break 'drive outcome;
+                    }
+                    if stack.is_empty() {
+                        break 'drive Outcome::Completed;
+                    }
+                    let mut caller = stack.pop().expect("non-empty stack");
+                    if caller.output.is_some() && completed.is_empty() {
+                        stack.push(caller);
+                        break 'drive Outcome::InvalidRequest {
+                            reason: "callee returned no value".to_owned(),
+                        };
+                    }
+                    caller.frame.ip += 1;
+                    if let Some(out_slot) = caller.output {
+                        if let Some(val) = completed.first().cloned() {
+                            caller
+                                .frame
+                                .insert_slot(&mut value_cells, out_slot, val);
+                        }
+                    }
+                    frame.release_all(&mut value_cells);
+                    let old_frame = std::mem::replace(&mut frame, caller.frame);
+                    frame_pool.push(old_frame);
+                    cf = get_compiled(admitted, module, frame.function);
+                    if let Err(outcome) = env.reconcile(&mut usage, value_cells.cells()) {
+                        break 'drive outcome;
+                    }
+                    resumed_mid_block = true;
+                    completed.clear();
                 }
-                frame.release_all(&mut value_cells);
-                let old_frame = std::mem::replace(&mut frame, caller.frame);
-                frame_pool.push(old_frame);
-                if let Err(outcome) = env.reconcile(&mut usage, value_cells.cells()) {
-                    break 'drive outcome;
-                }
-                resumed_mid_block = true;
-                completed.clear();
             }
             CompiledTerm::Branch { target, args } => {
                 let target_idx = match target {
