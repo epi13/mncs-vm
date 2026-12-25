@@ -27,6 +27,8 @@ const CLI_SCHEMA_VERSION: &str = "mncs.vm.debug-cli/1";
 const STRUCTURED_FILE_PROVIDER_SCHEMA: &str = "mncs.vm.structured-file-provider/1";
 const STRUCTURED_FILE_PROVIDER_SCHEMA_MULTI_OUTPUT: &str = "mncs.vm.structured-file-provider/2";
 const STRUCTURED_DIGEST_PROVIDER_SCHEMA: &str = "mncs.vm.structured-digest-provider/1";
+const FACT_MEMO_PROVIDER_SCHEMA: &str = "mncs.vm.fact-memo-provider/1";
+const FACT_MEMO_MAX_ENTRIES: usize = 65_536;
 const MAX_STRUCTURED_FILE_INPUT_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_STRUCTURED_FILE_OUTPUT_BYTES: u64 = 512 * 1024;
 const BATCH_SUMMARY_ARTIFACT: &[u8] =
@@ -69,7 +71,7 @@ fn print_help() {
         "mncs-vm: canonical MNCS VM runner and live-debug driver\n\nusage:\n  \
          mncs-vm run --artifact FILE|--compile FILE --callable MODULE::NAME|--function ID\n    \
          [--args FILE] [--type-args FILE] [--envelope FILE] [--observe POLICY]\n    \
-         [--provider CAP=FILE]... [--output FILE]\n  mncs-vm batch --artifact FILE --calls FILE --output FILE [--envelope FILE]\n  mncs-vm serve --artifact FILE\n  mncs-vm describe\n  mncs-vm admit --artifact FILE\n  mncs-vm compile FILE --output FILE\n  mncs-vm debug --stdio\n  mncs-vm debug --serve SOCKET\n  mncs-vm version"
+         [--provider CAP=FILE]... [--output FILE]\n  mncs-vm batch --artifact FILE --calls FILE --output FILE [--envelope FILE] [--provider CAP=FILE]...\n  mncs-vm serve --artifact FILE [--provider CAP=FILE]...\n  mncs-vm describe\n  mncs-vm admit --artifact FILE\n  mncs-vm compile FILE --output FILE\n  mncs-vm debug --stdio\n  mncs-vm debug --serve SOCKET\n  mncs-vm version"
     );
 }
 
@@ -89,7 +91,7 @@ fn runtime_description() -> serde_json::Value {
         "execution_request_schema":"0.1", "session_schema":SESSION_SCHEMA,
         "debug_schema":"mncs.vm.debug/1", "debug_cli_schema":CLI_SCHEMA_VERSION,
         "modes":["run", "batch", "serve", "debug"],
-        "capability_binding":"serve is effect-free; explicit provider bindings remain run/debug-owned",
+        "capability_binding":"explicit --provider bindings supported in run, batch, serve, and debug; empty by default",
         "build_origin":build_origin})
 }
 
@@ -141,12 +143,56 @@ struct TestCallableReference {
     signature_identity: String,
 }
 
+fn parse_serve_args(argv: &[String]) -> Result<(PathBuf, Vec<(String, PathBuf)>), String> {
+    let mut artifact_path: Option<PathBuf> = None;
+    let mut providers: Vec<(String, PathBuf)> = Vec::new();
+    let mut index = 0;
+    while index < argv.len() {
+        match argv[index].as_str() {
+            "--artifact" => {
+                index += 1;
+                let Some(path) = argv.get(index) else {
+                    return Err("serve --artifact needs a path".into());
+                };
+                artifact_path = Some(PathBuf::from(path));
+            }
+            "--provider" => {
+                index += 1;
+                let Some(spec) = argv.get(index) else {
+                    return Err("serve --provider needs CAP=FILE".into());
+                };
+                let Some((capability, path)) = spec.split_once('=') else {
+                    return Err("serve --provider needs CAP=FILE".into());
+                };
+                providers.push((capability.to_owned(), PathBuf::from(path)));
+            }
+            other => return Err(format!("serve: unknown option {other}")),
+        }
+        index += 1;
+    }
+    let Some(artifact_path) = artifact_path else {
+        return Err("requires --artifact FILE".into());
+    };
+    Ok((artifact_path, providers))
+}
+
 fn cmd_serve(argv: &[String]) -> i32 {
-    let admitted = match selected_artifact(argv) {
+    let (artifact_path, providers) = match parse_serve_args(argv) {
+        Ok(parsed) => parsed,
+        Err(reason) => return run_error(&reason),
+    };
+    let admitted = match load_admitted(Some(&artifact_path), None) {
         Ok(a) => a,
         Err(reason) => return run_error(&reason),
     };
-    let caps = CapabilityEnv::empty();
+    let caps = if providers.is_empty() {
+        CapabilityEnv::empty()
+    } else {
+        match load_capabilities_for_artifact(&providers, &admitted) {
+            Ok(caps) => caps,
+            Err(reason) => return run_error(&reason),
+        }
+    };
     let mut session = Session::open(&admitted);
     println!(
         "{}",
@@ -666,6 +712,7 @@ fn cmd_batch(argv: &[String]) -> i32 {
     let mut calls_path: Option<PathBuf> = None;
     let mut output_path: Option<PathBuf> = None;
     let mut envelope_path: Option<PathBuf> = None;
+    let mut providers: Vec<(String, PathBuf)> = Vec::new();
     let mut workload_profile = mncs_vm::session::WorkloadProfile::Standard;
     let mut workers: usize = 1;
     let mut index = 0;
@@ -698,6 +745,16 @@ fn cmd_batch(argv: &[String]) -> i32 {
                 if envelope_path.is_none() {
                     return usage_error("batch --envelope needs a path");
                 }
+            }
+            "--provider" => {
+                index += 1;
+                let Some(spec) = argv.get(index) else {
+                    return usage_error("batch --provider needs CAP=FILE");
+                };
+                let Some((capability, path)) = spec.split_once('=') else {
+                    return usage_error("batch --provider needs CAP=FILE");
+                };
+                providers.push((capability.to_owned(), PathBuf::from(path)));
             }
             "--workload-profile" => {
                 index += 1;
@@ -761,7 +818,14 @@ fn cmd_batch(argv: &[String]) -> i32 {
         Ok(calls) => calls,
         Err(error) => return run_error(&format!("bad calls {}: {error}", calls_path.display())),
     };
-    let caps = CapabilityEnv::empty();
+    let caps = if providers.is_empty() {
+        CapabilityEnv::empty()
+    } else {
+        match load_capabilities_for_artifact(&providers, &admitted) {
+            Ok(caps) => caps,
+            Err(message) => return run_error(&message),
+        }
+    };
     let summary_admitted = match admit_owned(BATCH_SUMMARY_ARTIFACT.to_vec()) {
         Ok(admitted) => admitted,
         Err(refusal) => {
@@ -1149,6 +1213,20 @@ fn load_capabilities_with_artifact(
                 caps = caps.bind(capability, provider);
                 continue;
             }
+            if schema == FACT_MEMO_PROVIDER_SCHEMA {
+                let Some((artifact_identity, required_capabilities, _module)) = artifact_context
+                else {
+                    return Err("fact-memo provider requires an admitted artifact".to_owned());
+                };
+                let provider = FactMemoProvider::from_document(
+                    capability,
+                    &document,
+                    artifact_identity,
+                    required_capabilities,
+                )?;
+                caps = caps.bind(capability, provider);
+                continue;
+            }
             return Err(format!(
                 "unsupported provider schema {schema:?} in {}",
                 path.display()
@@ -1480,6 +1558,222 @@ impl Provider for StructuredDigestProvider {
         input_types: &[mncs_model::BodyType],
     ) -> Result<EffectResponse, Outcome> {
         self.digest(request, input_types)
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FactMemoEntryDocument {
+    operation: String,
+    inputs: Vec<mncs_model::ExecutionValue>,
+    outputs: Vec<mncs_model::ExecutionValue>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FactMemoProviderDocument {
+    schema_version: String,
+    identity: String,
+    artifact_identity: String,
+    capability_identity: String,
+    generation: u64,
+    dependency_digest: String,
+    entries: Vec<FactMemoEntryDocument>,
+}
+
+/// Read-only, content- and generation-bound fact/memo provider for P-GEN9-VM-02.
+/// Supplies pre-admitted deterministic lookup results inside retained `serve` /
+/// `batch` / `run` sessions without ambient I/O. Missing keys fail closed.
+struct FactMemoProvider {
+    alias: String,
+    identity: String,
+    generation: u64,
+    dependency_digest: String,
+    entries: BTreeMap<(String, String), Vec<Value>>,
+}
+
+impl FactMemoProvider {
+    fn canonical_inputs_key(values: &[mncs_model::ExecutionValue]) -> Result<String, String> {
+        serde_json::to_string(values)
+            .map_err(|error| format!("cannot encode fact-memo inputs: {error}"))
+    }
+
+    fn from_document(
+        alias: &str,
+        document: &serde_json::Value,
+        artifact_identity: &str,
+        required_capabilities: &[String],
+    ) -> Result<Self, String> {
+        let config: FactMemoProviderDocument = serde_json::from_value(document.clone())
+            .map_err(|error| format!("bad fact-memo provider: {error}"))?;
+        if config.schema_version != FACT_MEMO_PROVIDER_SCHEMA
+            || config.identity.trim().is_empty()
+            || config.identity.len() > 128
+            || config.artifact_identity != artifact_identity
+            || !required_capabilities.contains(&config.capability_identity)
+            || config.capability_identity.len() > 1024
+            || config.dependency_digest.trim().is_empty()
+            || config.dependency_digest.len() > 128
+        {
+            return Err(
+                "fact-memo provider identity, artifact, capability, or dependency digest is not admitted"
+                    .to_owned(),
+            );
+        }
+        if config.entries.len() > FACT_MEMO_MAX_ENTRIES {
+            return Err(format!(
+                "fact-memo provider exceeds bounded entry ceiling ({} > {})",
+                config.entries.len(),
+                FACT_MEMO_MAX_ENTRIES
+            ));
+        }
+        let mut entries = BTreeMap::new();
+        for entry in config.entries {
+            if entry.operation.trim().is_empty() {
+                return Err("fact-memo entry operation must be non-empty".to_owned());
+            }
+            let key = (entry.operation, Self::canonical_inputs_key(&entry.inputs)?);
+            if entries.contains_key(&key) {
+                return Err(format!("duplicate fact-memo entry for operation {}", key.0));
+            }
+            entries.insert(key, entry.outputs.iter().map(from_wire).collect());
+        }
+        Ok(Self {
+            alias: alias.to_owned(),
+            identity: config.identity,
+            generation: config.generation,
+            dependency_digest: config.dependency_digest,
+            entries,
+        })
+    }
+
+    fn failure(&self, detail: impl Into<String>) -> Outcome {
+        Outcome::ProviderFailure {
+            provider: self.identity.clone(),
+            detail: detail.into(),
+        }
+    }
+}
+
+impl Provider for FactMemoProvider {
+    fn identity(&self) -> &str {
+        &self.identity
+    }
+
+    fn invoke(&self, request: &EffectRequest) -> Result<EffectResponse, Outcome> {
+        if request.capability != self.alias {
+            return Err(self.failure("capability alias mismatch"));
+        }
+        let wire_inputs: Vec<mncs_model::ExecutionValue> =
+            request.inputs.iter().map(to_wire).collect();
+        let encoded = Self::canonical_inputs_key(&wire_inputs)
+            .map_err(|error| self.failure(error))?;
+        let key = (request.operation.clone(), encoded);
+        let Some(outputs) = self.entries.get(&key) else {
+            return Err(self.failure(format!(
+                "fact-memo miss for operation {} at generation {}",
+                request.operation, self.generation
+            )));
+        };
+        Ok(EffectResponse {
+            provider: self.identity.clone(),
+            outputs: outputs.clone(),
+            note: format!(
+                "fact-memo generation={} dependency={}",
+                self.generation, self.dependency_digest
+            ),
+        })
+    }
+}
+
+#[cfg(test)]
+mod fact_memo_provider_tests {
+    use super::{
+        parse_serve_args, EffectRequest, FactMemoProvider, Provider, FACT_MEMO_PROVIDER_SCHEMA,
+    };
+    use mncs_vm::outcome::Outcome;
+    use mncs_vm::value::Value;
+
+    const ARTIFACT: &str =
+        "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const CAPABILITY: &str =
+        "mncs:0.2:capability:mncs.rights.partition.v01::lookup::fact_memo";
+
+    #[test]
+    fn fact_memo_provider_hits_bound_entry_and_fails_closed_on_miss() {
+        let doc = serde_json::json!({
+            "schema_version": FACT_MEMO_PROVIDER_SCHEMA,
+            "identity": "phase4-fact-memo",
+            "artifact_identity": ARTIFACT,
+            "capability_identity": CAPABILITY,
+            "generation": 7,
+            "dependency_digest": "sha256:1234",
+            "entries": [{
+                "operation": "fact_lookup",
+                "inputs": [{"integer": {"value": 42, "type": {"bits": 64, "signed": false}}}],
+                "outputs": [{"integer": {"value": 99, "type": {"bits": 64, "signed": false}}}]
+            }]
+        });
+        let provider = FactMemoProvider::from_document(
+            "fact_memo",
+            &doc,
+            ARTIFACT,
+            &[CAPABILITY.to_owned()],
+        )
+        .expect("admit valid fact-memo provider");
+
+        let hit = provider
+            .invoke(&EffectRequest {
+                capability: "fact_memo".to_owned(),
+                operation: "fact_lookup".to_owned(),
+                inputs: vec![Value::Integer {
+                    value: 42,
+                    bits: 64,
+                    signed: false,
+                }],
+            })
+            .expect("hit bound entry");
+        assert_eq!(hit.outputs.len(), 1);
+        assert!(hit.note.contains("generation=7"));
+        assert!(hit.note.contains("dependency=sha256:1234"));
+
+        let miss = provider.invoke(&EffectRequest {
+            capability: "fact_memo".to_owned(),
+            operation: "fact_lookup".to_owned(),
+            inputs: vec![Value::Integer {
+                value: 43,
+                bits: 64,
+                signed: false,
+            }],
+        });
+        assert!(matches!(miss, Err(Outcome::ProviderFailure { .. })));
+    }
+
+    #[test]
+    fn fact_memo_provider_rejects_wrong_artifact_and_serve_parses_providers() {
+        let doc = serde_json::json!({
+            "schema_version": FACT_MEMO_PROVIDER_SCHEMA,
+            "identity": "phase4-fact-memo",
+            "artifact_identity": "sha256:wrong",
+            "capability_identity": CAPABILITY,
+            "generation": 1,
+            "dependency_digest": "sha256:1234",
+            "entries": []
+        });
+        assert!(
+            FactMemoProvider::from_document("fact_memo", &doc, ARTIFACT, &[CAPABILITY.to_owned()])
+                .is_err()
+        );
+        let argv = vec![
+            "--artifact".to_owned(),
+            "a.json".to_owned(),
+            "--provider".to_owned(),
+            "fact_memo=memo.json".to_owned(),
+        ];
+        let (artifact, providers) = parse_serve_args(&argv).expect("parse serve args");
+        assert_eq!(artifact.to_str(), Some("a.json"));
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].0, "fact_memo");
     }
 }
 
