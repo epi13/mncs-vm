@@ -26,7 +26,8 @@ use crate::outcome::Outcome;
 use crate::resource::{ResourceEnvelope, ResourceUsage};
 use crate::value::{
     analyze_live_frames, from_wire, intern_finite_shape, intern_record_shape, intern_str, to_wire,
-    FiniteShape, FiniteStorage, RecordShape, RecordStorage, Value, ValueCellAccounting,
+    value_matches_ssa_type, FiniteShape, FiniteStorage, RecordShape, RecordStorage, Value,
+    ValueCellAccounting,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -503,15 +504,24 @@ fn eval_int_fast(
                         Some(left.wrapping_rem(right))
                     }
                 }
-                IntOp::And => Some((unsigned_domain(left, bits) & unsigned_domain(right, bits)) as i128),
-                IntOp::Or => Some((unsigned_domain(left, bits) | unsigned_domain(right, bits)) as i128),
-                IntOp::Xor => Some((unsigned_domain(left, bits) ^ unsigned_domain(right, bits)) as i128),
+                IntOp::And => {
+                    Some((unsigned_domain(left, bits) & unsigned_domain(right, bits)) as i128)
+                }
+                IntOp::Or => {
+                    Some((unsigned_domain(left, bits) | unsigned_domain(right, bits)) as i128)
+                }
+                IntOp::Xor => {
+                    Some((unsigned_domain(left, bits) ^ unsigned_domain(right, bits)) as i128)
+                }
                 IntOp::Shl => {
                     if right < 0 {
                         None
                     } else {
                         let count = (right as u128 % u128::from(bits)) as u32;
-                        Some(i128::try_from(unsigned_domain(left, bits) << count).unwrap_or(i128::MAX))
+                        Some(
+                            i128::try_from(unsigned_domain(left, bits) << count)
+                                .unwrap_or(i128::MAX),
+                        )
                     }
                 }
                 IntOp::Shr => {
@@ -643,11 +653,7 @@ fn instruction_tag(kind: &SsaInstructionKind) -> &'static str {
 }
 
 impl CompiledFunction {
-    pub(crate) fn compile(
-        function_index: usize,
-        admitted: &Admitted,
-        module: &SsaModule,
-    ) -> Self {
+    pub(crate) fn compile(function_index: usize, admitted: &Admitted, module: &SsaModule) -> Self {
         let function = &module.functions[function_index];
         let block_map = &admitted.execution_blocks[function_index];
         let fn_map = &admitted.execution_functions;
@@ -733,7 +739,8 @@ impl CompiledFunction {
         let word_count = (num_slots + 63) >> 6;
 
         // Precompute param masks per block.
-        let mut block_param_masks: Vec<Vec<u64>> = vec![vec![0u64; word_count]; function.blocks.len()];
+        let mut block_param_masks: Vec<Vec<u64>> =
+            vec![vec![0u64; word_count]; function.blocks.len()];
         for (bi, pslots) in block_param_slots.iter().enumerate() {
             for &s in pslots {
                 set_bit(&mut block_param_masks[bi], s);
@@ -767,10 +774,9 @@ impl CompiledFunction {
                         else_target,
                         else_arguments,
                     } => {
-                        for (target, arguments) in [
-                            (then_target, then_arguments),
-                            (else_target, else_arguments),
-                        ] {
+                        for (target, arguments) in
+                            [(then_target, then_arguments), (else_target, else_arguments)]
+                        {
                             if let Some(&succ) = block_map.get(&target.0) {
                                 for w in 0..word_count {
                                     live_tmp[w] |= live_in[succ][w] & !block_param_masks[succ][w];
@@ -828,10 +834,9 @@ impl CompiledFunction {
                     else_target,
                     else_arguments,
                 } => {
-                    for (target, arguments) in [
-                        (then_target, then_arguments),
-                        (else_target, else_arguments),
-                    ] {
+                    for (target, arguments) in
+                        [(then_target, then_arguments), (else_target, else_arguments)]
+                    {
                         if let Some(&succ) = block_map.get(&target.0) {
                             for w in 0..word_count {
                                 live_tmp[w] |= live_in[succ][w] & !block_param_masks[succ][w];
@@ -1137,11 +1142,8 @@ impl CompiledFunction {
                                 let sorted_slots: Box<[u32]> =
                                     pairs.iter().map(|(_, s)| *s).collect();
                                 let sem_name = output.ty.semantic_name();
-                                let shape = intern_record_shape(
-                                    &type_identity.0,
-                                    &sem_name,
-                                    &sorted_names,
-                                );
+                                let shape =
+                                    intern_record_shape(&type_identity.0, &sem_name, &sorted_names);
                                 CompiledInst::RecordConstruct {
                                     out,
                                     shape: Some(shape),
@@ -1250,7 +1252,9 @@ impl CompiledFunction {
                             .finite_types
                             .iter()
                             .find(|f| f.identity == *type_identity)
-                            .and_then(|f| f.variants.iter().find(|v| v.discriminant == *discriminant))
+                            .and_then(|f| {
+                                f.variants.iter().find(|v| v.discriminant == *discriminant)
+                            })
                             .and_then(|v| v.payload.iter().position(|(n, _)| n == field));
                         CompiledInst::FinitePayloadProject {
                             out,
@@ -1403,10 +1407,8 @@ impl CompiledFunction {
                         required_capabilities,
                     } => {
                         let callee_index = fn_map.get(&callee_id.0).copied();
-                        let req_caps: Box<[String]> = required_capabilities
-                            .iter()
-                            .map(|c| c.0.clone())
-                            .collect();
+                        let req_caps: Box<[String]> =
+                            required_capabilities.iter().map(|c| c.0.clone()).collect();
                         let arg_slots: Box<[u32]> = inst
                             .inputs
                             .iter()
@@ -1430,8 +1432,7 @@ impl CompiledFunction {
                             .iter()
                             .map(|u| u.capability.0.clone())
                             .collect();
-                        let first_capability =
-                            capabilities.first().cloned().unwrap_or_default();
+                        let first_capability = capabilities.first().cloned().unwrap_or_default();
                         let effects: Box<[String]> =
                             inst.effects.iter().map(|e| e.0.clone()).collect();
                         CompiledInst::Effect {
@@ -1727,7 +1728,12 @@ impl FastFrame {
     }
 
     #[inline]
-    fn insert_scalar_slot(&mut self, accounting: &mut ValueCellAccounting, slot: u32, value: Value) {
+    fn insert_scalar_slot(
+        &mut self,
+        accounting: &mut ValueCellAccounting,
+        slot: u32,
+        value: Value,
+    ) {
         let s = slot as usize;
         let old = &mut self.slots[s];
         accounting.replace_scalar(old.as_ref());
@@ -2414,15 +2420,21 @@ pub(crate) fn run_fast(
                             reason: "float operands were not binary64 values".to_owned(),
                         };
                     };
-                    let Some(value) =
-                        mncs_model::evaluate_float(raw_op, f64::from_bits(*left), f64::from_bits(*right))
-                    else {
+                    let Some(value) = mncs_model::evaluate_float(
+                        raw_op,
+                        f64::from_bits(*left),
+                        f64::from_bits(*right),
+                    ) else {
                         break 'drive halt_program(format!(
                             "float {raw_op} trapped on a non-finite input or result"
                         ));
                     };
                     if let Some(o) = *out {
-                        frame.insert_scalar_slot(&mut value_cells, o, Value::FloatBits(value.to_bits()));
+                        frame.insert_scalar_slot(
+                            &mut value_cells,
+                            o,
+                            Value::FloatBits(value.to_bits()),
+                        );
                     }
                     None
                 }
@@ -2461,7 +2473,9 @@ pub(crate) fn run_fast(
                         f64::from_bits(*left),
                         f64::from_bits(*right),
                     ) else {
-                        break 'drive halt_program("float comparison trapped on a non-finite input");
+                        break 'drive halt_program(
+                            "float comparison trapped on a non-finite input",
+                        );
                     };
                     if let Some(o) = *out {
                         frame.insert_scalar_slot(&mut value_cells, o, Value::Boolean(value));
@@ -3360,8 +3374,7 @@ pub(crate) fn run_fast(
                         &env,
                     ) {
                         Ok(()) => {
-                            caller_frame
-                                .retain_live_bits(&mut value_cells, live_after_call_bits);
+                            caller_frame.retain_live_bits(&mut value_cells, live_after_call_bits);
                             stack.push(FastCaller {
                                 frame: caller_frame,
                                 output: *out,
@@ -3480,6 +3493,23 @@ pub(crate) fn run_fast(
                                     };
                                 }
                             }
+                            if outputs.len() != out_slots.len() {
+                                break 'drive Outcome::ProviderFailure {
+                                    provider,
+                                    detail: "provider output arity mismatch".to_owned(),
+                                };
+                            }
+                            for (output_ty, value) in output_types.iter().zip(outputs.iter()) {
+                                if !value_matches_ssa_type(module, output_ty, value) {
+                                    break 'drive Outcome::ProviderFailure {
+                                        provider,
+                                        detail: format!(
+                                            "provider output does not match declared SSA type {}",
+                                            output_ty.semantic_name()
+                                        ),
+                                    };
+                                }
+                            }
                             effect_sequence += 1;
                             effects.push(EffectObservation {
                                 sequence: effect_sequence,
@@ -3491,12 +3521,6 @@ pub(crate) fn run_fast(
                                     note: "provider".to_owned(),
                                 }),
                             });
-                            if outputs.len() != out_slots.len() {
-                                break 'drive Outcome::ProviderFailure {
-                                    provider: "host-call".to_owned(),
-                                    detail: "provider output arity mismatch".to_owned(),
-                                };
-                            }
                             for (&o, v) in out_slots.iter().zip(outputs) {
                                 frame.insert_slot(&mut value_cells, o, v);
                             }
@@ -3601,9 +3625,7 @@ pub(crate) fn run_fast(
                     caller.frame.ip += 1;
                     if let Some(out_slot) = caller.output {
                         if let Some(val) = completed.first().cloned() {
-                            caller
-                                .frame
-                                .insert_slot(&mut value_cells, out_slot, val);
+                            caller.frame.insert_slot(&mut value_cells, out_slot, val);
                         }
                     }
                     frame.release_all(&mut value_cells);

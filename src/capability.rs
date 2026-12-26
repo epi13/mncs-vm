@@ -97,7 +97,9 @@ impl CapabilityEnv {
             Some(provider) => provider
                 .invoke_typed(request, input_types)
                 .map_err(|outcome| match outcome {
-                    Outcome::ProviderFailure { .. } | Outcome::Unsupported { .. } => outcome,
+                    Outcome::ProviderFailure { .. }
+                    | Outcome::Unsupported { .. }
+                    | Outcome::InvalidRequest { .. } => outcome,
                     other => Outcome::ProviderFailure {
                         provider: provider.identity().to_owned(),
                         detail: format!("provider exited abnormally: {}", other.tag()),

@@ -28,6 +28,7 @@ const STRUCTURED_FILE_PROVIDER_SCHEMA: &str = "mncs.vm.structured-file-provider/
 const STRUCTURED_FILE_PROVIDER_SCHEMA_MULTI_OUTPUT: &str = "mncs.vm.structured-file-provider/2";
 const STRUCTURED_DIGEST_PROVIDER_SCHEMA: &str = "mncs.vm.structured-digest-provider/1";
 const FACT_MEMO_PROVIDER_SCHEMA: &str = "mncs.vm.fact-memo-provider/1";
+const ED25519_VERIFY_PROVIDER_SCHEMA: &str = "mncs.vm.ed25519-verify-provider/1";
 const FACT_MEMO_MAX_ENTRIES: usize = 65_536;
 const MAX_STRUCTURED_FILE_INPUT_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_STRUCTURED_FILE_OUTPUT_BYTES: u64 = 512 * 1024;
@@ -71,7 +72,7 @@ fn print_help() {
         "mncs-vm: canonical MNCS VM runner and live-debug driver\n\nusage:\n  \
          mncs-vm run --artifact FILE|--compile FILE --callable MODULE::NAME|--function ID\n    \
          [--args FILE] [--type-args FILE] [--envelope FILE] [--observe POLICY]\n    \
-         [--provider CAP=FILE]... [--output FILE]\n  mncs-vm batch --artifact FILE --calls FILE --output FILE [--envelope FILE] [--provider CAP=FILE]...\n  mncs-vm serve --artifact FILE [--provider CAP=FILE]...\n  mncs-vm describe\n  mncs-vm admit --artifact FILE\n  mncs-vm compile FILE --output FILE\n  mncs-vm debug --stdio\n  mncs-vm debug --serve SOCKET\n  mncs-vm version"
+         [--provider CAP=FILE]... [--output FILE]\n  mncs-vm batch --artifact FILE --calls FILE --output FILE [--workers N] [--envelope FILE] [--provider CAP=FILE]...\n  mncs-vm serve --artifact FILE [--provider CAP=FILE]...\n  mncs-vm describe\n  mncs-vm admit --artifact FILE\n  mncs-vm compile FILE --output FILE\n  mncs-vm debug --stdio\n  mncs-vm debug --serve SOCKET\n  mncs-vm version"
     );
 }
 
@@ -799,7 +800,7 @@ fn cmd_batch(argv: &[String]) -> i32 {
         (artifact_path, calls_path, output_path)
     else {
         return usage_error(
-            "usage: mncs-vm batch --artifact FILE --calls FILE --output FILE [--envelope FILE]",
+            "usage: mncs-vm batch --artifact FILE --calls FILE --output FILE [--workers N] [--envelope FILE]",
         );
     };
     let admitted = match load_admitted(Some(&artifact_path), None) {
@@ -896,7 +897,8 @@ fn cmd_batch(argv: &[String]) -> i32 {
     }
 
     let mut results = Vec::with_capacity(specs.len());
-    if workers <= 1 || specs.len() <= 1 {
+    // Provider effects retain their declared request order.
+    if workers <= 1 || specs.len() <= 1 || !providers.is_empty() {
         for (id, spec) in specs {
             let (outcome, mut record) = session.call(&caps, spec);
             // Batch drops the argument echo: the caller holds the request
@@ -909,10 +911,21 @@ fn cmd_batch(argv: &[String]) -> i32 {
     } else {
         let worker_count = workers.min(specs.len());
         let next_idx = std::sync::atomic::AtomicUsize::new(0);
-        let slots: Vec<std::sync::Mutex<Option<(String, mncs_vm::outcome::Outcome, mncs_vm::evidence::ExecutionRecord)>>> =
-            (0..specs.len()).map(|_| std::sync::Mutex::new(None)).collect();
-        let spec_slots: Vec<std::sync::Mutex<Option<(String, CallSpec)>>> =
-            specs.into_iter().map(|s| std::sync::Mutex::new(Some(s))).collect();
+        let slots: Vec<
+            std::sync::Mutex<
+                Option<(
+                    String,
+                    mncs_vm::outcome::Outcome,
+                    mncs_vm::evidence::ExecutionRecord,
+                )>,
+            >,
+        > = (0..specs.len())
+            .map(|_| std::sync::Mutex::new(None))
+            .collect();
+        let spec_slots: Vec<std::sync::Mutex<Option<(String, CallSpec)>>> = specs
+            .into_iter()
+            .map(|s| std::sync::Mutex::new(Some(s)))
+            .collect();
         std::thread::scope(|scope| {
             for _ in 0..worker_count {
                 scope.spawn(|| {
@@ -936,7 +949,11 @@ fn cmd_batch(argv: &[String]) -> i32 {
             }
         });
         for slot in slots {
-            results.push(slot.into_inner().expect("result lock").expect("completed call"));
+            results.push(
+                slot.into_inner()
+                    .expect("result lock")
+                    .expect("completed call"),
+            );
         }
     }
 
@@ -1219,6 +1236,20 @@ fn load_capabilities_with_artifact(
                     return Err("fact-memo provider requires an admitted artifact".to_owned());
                 };
                 let provider = FactMemoProvider::from_document(
+                    capability,
+                    &document,
+                    artifact_identity,
+                    required_capabilities,
+                )?;
+                caps = caps.bind(capability, provider);
+                continue;
+            }
+            if schema == ED25519_VERIFY_PROVIDER_SCHEMA {
+                let Some((artifact_identity, required_capabilities, _module)) = artifact_context
+                else {
+                    return Err("ed25519-verify provider requires an admitted artifact".to_owned());
+                };
+                let provider = Ed25519VerifyProvider::from_document(
                     capability,
                     &document,
                     artifact_identity,
@@ -1666,8 +1697,8 @@ impl Provider for FactMemoProvider {
         }
         let wire_inputs: Vec<mncs_model::ExecutionValue> =
             request.inputs.iter().map(to_wire).collect();
-        let encoded = Self::canonical_inputs_key(&wire_inputs)
-            .map_err(|error| self.failure(error))?;
+        let encoded =
+            Self::canonical_inputs_key(&wire_inputs).map_err(|error| self.failure(error))?;
         let key = (request.operation.clone(), encoded);
         let Some(outputs) = self.entries.get(&key) else {
             return Err(self.failure(format!(
@@ -1686,6 +1717,357 @@ impl Provider for FactMemoProvider {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ed25519VerifyProviderDocument {
+    schema_version: String,
+    identity: String,
+    artifact_identity: String,
+    capability_identity: String,
+}
+
+/// Native verify-only Ed25519 provider (P-GEN9-VM-02).
+/// Matches Language `mncs-model::execution::ed25519_verify_bytes` semantics:
+/// forged/mismatched signatures return `Ok(Boolean(false))`, while malformed
+/// shapes (key len != 32, sig len != 64, invalid curve point, or non-byte
+/// sequence inputs) return `Err(Outcome::InvalidRequest { .. })`.
+struct Ed25519VerifyProvider {
+    alias: String,
+    identity: String,
+}
+
+impl Ed25519VerifyProvider {
+    fn from_document(
+        alias: &str,
+        document: &serde_json::Value,
+        artifact_identity: &str,
+        required_capabilities: &[String],
+    ) -> Result<Self, String> {
+        let config: Ed25519VerifyProviderDocument = serde_json::from_value(document.clone())
+            .map_err(|error| format!("bad ed25519-verify provider: {error}"))?;
+        if config.schema_version != ED25519_VERIFY_PROVIDER_SCHEMA
+            || config.identity.trim().is_empty()
+            || config.identity.len() > 128
+            || config.artifact_identity != artifact_identity
+            || config.capability_identity.trim().is_empty()
+            || config.capability_identity.len() > 1024
+            || !required_capabilities.contains(&config.capability_identity)
+        {
+            return Err(
+                "ed25519-verify provider identity, artifact, or capability is not admitted"
+                    .to_owned(),
+            );
+        }
+        Ok(Self {
+            alias: alias.to_owned(),
+            identity: config.identity,
+        })
+    }
+
+    fn failure(&self, detail: impl Into<String>) -> Outcome {
+        Outcome::ProviderFailure {
+            provider: self.identity.clone(),
+            detail: detail.into(),
+        }
+    }
+
+    fn extract_bytes(value: &Value) -> Option<Vec<u8>> {
+        let Value::Sequence { elements } = value else {
+            return None;
+        };
+        let mut bytes = Vec::with_capacity(elements.len());
+        for element in elements.iter() {
+            match element {
+                Value::Byte(byte) => bytes.push(*byte),
+                _ => return None,
+            }
+        }
+        Some(bytes)
+    }
+
+    fn verify(&self, request: &EffectRequest) -> Result<EffectResponse, Outcome> {
+        use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+
+        if request.capability != self.alias {
+            return Err(self.failure("capability alias mismatch"));
+        }
+        if request.operation != "ed25519_verify" {
+            return Err(self.failure(format!(
+                "ed25519_verify provider does not serve operation {:?}",
+                request.operation
+            )));
+        }
+        if request.inputs.len() != 3 {
+            return Err(Outcome::InvalidRequest {
+                reason: "ed25519_verify requires public key, message, and signature".to_owned(),
+            });
+        }
+        let (Some(key), Some(message), Some(signature)) = (
+            Self::extract_bytes(&request.inputs[0]),
+            Self::extract_bytes(&request.inputs[1]),
+            Self::extract_bytes(&request.inputs[2]),
+        ) else {
+            return Err(Outcome::InvalidRequest {
+                reason: "ed25519_verify requires byte-sequence public key, message, and signature"
+                    .to_owned(),
+            });
+        };
+        let Ok(key_bytes): Result<[u8; 32], _> = key.as_slice().try_into() else {
+            return Err(Outcome::InvalidRequest {
+                reason: "ed25519_verify requires a 32-byte public key".to_owned(),
+            });
+        };
+        let Ok(sig_bytes): Result<[u8; 64], _> = signature.as_slice().try_into() else {
+            return Err(Outcome::InvalidRequest {
+                reason: "ed25519_verify requires a 64-byte signature".to_owned(),
+            });
+        };
+        let Ok(verifying) = VerifyingKey::from_bytes(&key_bytes) else {
+            return Err(Outcome::InvalidRequest {
+                reason: "ed25519_verify public key is not a valid curve point".to_owned(),
+            });
+        };
+        let Ok(sig) = Signature::from_slice(&sig_bytes) else {
+            return Err(Outcome::InvalidRequest {
+                reason: "ed25519_verify signature is malformed".to_owned(),
+            });
+        };
+        let valid = verifying.verify(&message, &sig).is_ok();
+        Ok(EffectResponse {
+            provider: self.identity.clone(),
+            outputs: vec![Value::Boolean(valid)],
+            note: "ed25519_verify".to_owned(),
+        })
+    }
+}
+
+impl Provider for Ed25519VerifyProvider {
+    fn identity(&self) -> &str {
+        &self.identity
+    }
+
+    fn invoke(&self, request: &EffectRequest) -> Result<EffectResponse, Outcome> {
+        self.verify(request)
+    }
+
+    fn invoke_typed(
+        &self,
+        request: &EffectRequest,
+        _input_types: &[mncs_model::BodyType],
+    ) -> Result<EffectResponse, Outcome> {
+        self.verify(request)
+    }
+}
+
+#[cfg(test)]
+mod ed25519_verify_provider_tests {
+    use std::sync::Arc;
+
+    use ed25519_dalek::{Signer, SigningKey};
+    use mncs_vm::capability::{CapabilityEnv, EffectRequest, Provider};
+    use mncs_vm::outcome::Outcome;
+    use mncs_vm::value::Value;
+
+    use super::{Ed25519VerifyProvider, ED25519_VERIFY_PROVIDER_SCHEMA};
+
+    const ARTIFACT: &str =
+        "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+    const CAPABILITY: &str =
+        "mncs:0.2:capability:mncs.vmcorpus.ed25519.v1::verify_sig::crypto_verify";
+
+    fn bytes_val(bytes: &[u8]) -> Value {
+        Value::Sequence {
+            elements: Arc::new(bytes.iter().copied().map(Value::Byte).collect()),
+        }
+    }
+
+    fn provider_doc() -> serde_json::Value {
+        serde_json::json!({
+            "schema_version": ED25519_VERIFY_PROVIDER_SCHEMA,
+            "identity": "ed25519-verify-test",
+            "artifact_identity": ARTIFACT,
+            "capability_identity": CAPABILITY,
+        })
+    }
+
+    #[test]
+    fn ed25519_verify_provider_verifies_valid_and_rejects_forged_or_malformed() {
+        let provider = Ed25519VerifyProvider::from_document(
+            "crypto_verify",
+            &provider_doc(),
+            ARTIFACT,
+            &[CAPABILITY.to_owned()],
+        )
+        .expect("admitted ed25519 provider");
+        let caps = CapabilityEnv::empty().bind("crypto_verify", provider);
+
+        let signing = SigningKey::from_bytes(&[0x11; 32]);
+        let verifying = signing.verifying_key();
+        let other_verifying = SigningKey::from_bytes(&[0x22; 32]).verifying_key();
+        let message = b"mncs-gen9-ed25519-verify-payload";
+        let sig = signing.sign(message);
+
+        let valid_resp = caps
+            .dispatch(&EffectRequest {
+                capability: "crypto_verify".to_owned(),
+                operation: "ed25519_verify".to_owned(),
+                inputs: vec![
+                    bytes_val(verifying.as_bytes()),
+                    bytes_val(message),
+                    bytes_val(&sig.to_bytes()),
+                ],
+            })
+            .expect("valid signature");
+        assert_eq!(valid_resp.provider, "ed25519-verify-test");
+        assert_eq!(valid_resp.outputs, vec![Value::Boolean(true)]);
+
+        let wrong_key = caps
+            .dispatch(&EffectRequest {
+                capability: "crypto_verify".to_owned(),
+                operation: "ed25519_verify".to_owned(),
+                inputs: vec![
+                    bytes_val(other_verifying.as_bytes()),
+                    bytes_val(message),
+                    bytes_val(&sig.to_bytes()),
+                ],
+            })
+            .expect("wrong key returns false");
+        assert_eq!(wrong_key.outputs, vec![Value::Boolean(false)]);
+
+        let bad_msg = caps
+            .dispatch(&EffectRequest {
+                capability: "crypto_verify".to_owned(),
+                operation: "ed25519_verify".to_owned(),
+                inputs: vec![
+                    bytes_val(verifying.as_bytes()),
+                    bytes_val(b"tampered-message"),
+                    bytes_val(&sig.to_bytes()),
+                ],
+            })
+            .expect("modified message returns false");
+        assert_eq!(bad_msg.outputs, vec![Value::Boolean(false)]);
+
+        let mut bad_sig_bytes = sig.to_bytes();
+        bad_sig_bytes[0] ^= 0x01;
+        let bad_sig = caps
+            .dispatch(&EffectRequest {
+                capability: "crypto_verify".to_owned(),
+                operation: "ed25519_verify".to_owned(),
+                inputs: vec![
+                    bytes_val(verifying.as_bytes()),
+                    bytes_val(message),
+                    bytes_val(&bad_sig_bytes),
+                ],
+            })
+            .expect("tampered signature returns false");
+        assert_eq!(bad_sig.outputs, vec![Value::Boolean(false)]);
+
+        // Malformed key length -> InvalidRequest preserved by dispatch_typed.
+        let short_key = caps
+            .dispatch(&EffectRequest {
+                capability: "crypto_verify".to_owned(),
+                operation: "ed25519_verify".to_owned(),
+                inputs: vec![
+                    bytes_val(&[0u8; 31]),
+                    bytes_val(message),
+                    bytes_val(&sig.to_bytes()),
+                ],
+            })
+            .expect_err("short key rejected");
+        assert!(
+            matches!(short_key, Outcome::InvalidRequest { .. }),
+            "{short_key:?}"
+        );
+
+        // Malformed signature length -> InvalidRequest.
+        let short_sig = caps
+            .dispatch(&EffectRequest {
+                capability: "crypto_verify".to_owned(),
+                operation: "ed25519_verify".to_owned(),
+                inputs: vec![
+                    bytes_val(verifying.as_bytes()),
+                    bytes_val(message),
+                    bytes_val(&[0u8; 63]),
+                ],
+            })
+            .expect_err("short signature rejected");
+        assert!(
+            matches!(short_sig, Outcome::InvalidRequest { .. }),
+            "{short_sig:?}"
+        );
+
+        // Invalid curve point (32 bytes, not on Ed25519 curve) -> InvalidRequest.
+        let bad_key_bytes = (0u8..=255)
+            .map(|b| {
+                let mut k = [0xffu8; 32];
+                k[0] = b;
+                k
+            })
+            .find(|k| ed25519_dalek::VerifyingKey::from_bytes(k).is_err())
+            .expect("must find non-curve 32-byte value");
+        let invalid_curve = caps
+            .dispatch(&EffectRequest {
+                capability: "crypto_verify".to_owned(),
+                operation: "ed25519_verify".to_owned(),
+                inputs: vec![
+                    bytes_val(&bad_key_bytes),
+                    bytes_val(message),
+                    bytes_val(&sig.to_bytes()),
+                ],
+            })
+            .expect_err("invalid curve point rejected");
+        assert!(
+            matches!(invalid_curve, Outcome::InvalidRequest { .. }),
+            "{invalid_curve:?}"
+        );
+    }
+
+    #[test]
+    fn ed25519_verify_provider_rejects_unadmitted_or_unknown_fields() {
+        assert!(Ed25519VerifyProvider::from_document(
+            "crypto_verify",
+            &provider_doc(),
+            "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            &[CAPABILITY.to_owned()],
+        )
+        .is_err());
+        assert!(Ed25519VerifyProvider::from_document(
+            "crypto_verify",
+            &provider_doc(),
+            ARTIFACT,
+            &[],
+        )
+        .is_err());
+        let mut extra = provider_doc();
+        extra["unexpected"] = serde_json::json!(true);
+        assert!(Ed25519VerifyProvider::from_document(
+            "crypto_verify",
+            &extra,
+            ARTIFACT,
+            &[CAPABILITY.to_owned()],
+        )
+        .is_err());
+        let provider = Ed25519VerifyProvider::from_document(
+            "crypto_verify",
+            &provider_doc(),
+            ARTIFACT,
+            &[CAPABILITY.to_owned()],
+        )
+        .unwrap();
+        let wrong_op = provider
+            .invoke(&EffectRequest {
+                capability: "crypto_verify".to_owned(),
+                operation: "sha256_digest".to_owned(),
+                inputs: vec![],
+            })
+            .unwrap_err();
+        assert!(
+            matches!(wrong_op, Outcome::ProviderFailure { .. }),
+            "{wrong_op:?}"
+        );
+    }
+}
+
 #[cfg(test)]
 mod fact_memo_provider_tests {
     use super::{
@@ -1696,8 +2078,7 @@ mod fact_memo_provider_tests {
 
     const ARTIFACT: &str =
         "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-    const CAPABILITY: &str =
-        "mncs:0.2:capability:mncs.rights.partition.v01::lookup::fact_memo";
+    const CAPABILITY: &str = "mncs:0.2:capability:mncs.rights.partition.v01::lookup::fact_memo";
 
     #[test]
     fn fact_memo_provider_hits_bound_entry_and_fails_closed_on_miss() {
@@ -1714,13 +2095,9 @@ mod fact_memo_provider_tests {
                 "outputs": [{"integer": {"value": 99, "type": {"bits": 64, "signed": false}}}]
             }]
         });
-        let provider = FactMemoProvider::from_document(
-            "fact_memo",
-            &doc,
-            ARTIFACT,
-            &[CAPABILITY.to_owned()],
-        )
-        .expect("admit valid fact-memo provider");
+        let provider =
+            FactMemoProvider::from_document("fact_memo", &doc, ARTIFACT, &[CAPABILITY.to_owned()])
+                .expect("admit valid fact-memo provider");
 
         let hit = provider
             .invoke(&EffectRequest {
@@ -1760,10 +2137,13 @@ mod fact_memo_provider_tests {
             "dependency_digest": "sha256:1234",
             "entries": []
         });
-        assert!(
-            FactMemoProvider::from_document("fact_memo", &doc, ARTIFACT, &[CAPABILITY.to_owned()])
-                .is_err()
-        );
+        assert!(FactMemoProvider::from_document(
+            "fact_memo",
+            &doc,
+            ARTIFACT,
+            &[CAPABILITY.to_owned()]
+        )
+        .is_err());
         let argv = vec![
             "--artifact".to_owned(),
             "a.json".to_owned(),
@@ -2548,7 +2928,7 @@ impl DebugHandler {
                 return error_response(id, "invalid_request", &format!("bad envelope: {error}"))
             }
         };
-        let caps = match start_capabilities(params) {
+        let caps = match start_capabilities(params, &admitted) {
             Ok(caps) => caps,
             Err(message) => return error_response(id, "invalid_request", &message),
         };
@@ -2844,7 +3224,10 @@ fn start_target(params: &serde_json::Value) -> Result<CallTarget, String> {
     })
 }
 
-fn start_capabilities(params: &serde_json::Value) -> Result<CapabilityEnv, String> {
+fn start_capabilities(
+    params: &serde_json::Value,
+    admitted: &Admitted,
+) -> Result<CapabilityEnv, String> {
     let Some(providers) = params.get("providers") else {
         return Ok(CapabilityEnv::empty());
     };
@@ -2852,6 +3235,48 @@ fn start_capabilities(params: &serde_json::Value) -> Result<CapabilityEnv, Strin
         .map_err(|error| format!("bad providers: {error}"))?;
     let mut caps = CapabilityEnv::empty();
     for (capability, document) in providers {
+        if let Some(schema) = document
+            .get("schema_version")
+            .and_then(serde_json::Value::as_str)
+        {
+            if schema == ED25519_VERIFY_PROVIDER_SCHEMA {
+                let provider = Ed25519VerifyProvider::from_document(
+                    &capability,
+                    &document,
+                    admitted.artifact_id(),
+                    &admitted.artifact.requirements.capabilities,
+                )?;
+                caps = caps.bind(&capability, provider);
+                continue;
+            }
+            if schema == FACT_MEMO_PROVIDER_SCHEMA {
+                let provider = FactMemoProvider::from_document(
+                    &capability,
+                    &document,
+                    admitted.artifact_id(),
+                    &admitted.artifact.requirements.capabilities,
+                )?;
+                caps = caps.bind(&capability, provider);
+                continue;
+            }
+            if schema == STRUCTURED_DIGEST_PROVIDER_SCHEMA {
+                let module = admitted
+                    .ssa_module()
+                    .ok_or_else(|| "admitted artifact has no selected SSA module".to_owned())?;
+                let provider = StructuredDigestProvider::from_document(
+                    &capability,
+                    &document,
+                    admitted.artifact_id(),
+                    &admitted.artifact.requirements.capabilities,
+                    module,
+                )?;
+                caps = caps.bind(&capability, provider);
+                continue;
+            }
+            return Err(format!(
+                "unsupported provider schema {schema:?} for capability {capability:?}"
+            ));
+        }
         let identity = document
             .get("identity")
             .and_then(serde_json::Value::as_str)

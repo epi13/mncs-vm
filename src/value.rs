@@ -45,7 +45,9 @@ impl RecordStorage {
         self.shape
             .field_names
             .iter()
-            .position(|candidate| Arc::ptr_eq(candidate, name) || candidate.as_ref() == name.as_ref())
+            .position(|candidate| {
+                Arc::ptr_eq(candidate, name) || candidate.as_ref() == name.as_ref()
+            })
             .and_then(|idx| self.values.get(idx))
     }
 
@@ -108,7 +110,9 @@ impl FiniteStorage {
         self.shape
             .field_names
             .iter()
-            .position(|candidate| Arc::ptr_eq(candidate, name) || candidate.as_ref() == name.as_ref())
+            .position(|candidate| {
+                Arc::ptr_eq(candidate, name) || candidate.as_ref() == name.as_ref()
+            })
             .and_then(|idx| self.values.get(idx))
     }
 
@@ -559,7 +563,9 @@ fn storage_shape(value: &Value) -> (Option<StorageKey>, u64, &[Value]) {
 pub(crate) fn value_type_label(value: &Value) -> String {
     match value {
         Value::Record(storage) => format!("record:{} ({})", storage.name(), storage.type_id()),
-        Value::Finite(storage) => format!("finite:{} ({})", storage.variant_id(), storage.type_id()),
+        Value::Finite(storage) => {
+            format!("finite:{} ({})", storage.variant_id(), storage.type_id())
+        }
         Value::Sequence { .. } => "sequence".to_owned(),
         Value::Vector { .. } => "vector".to_owned(),
         Value::Mask { .. } => "mask".to_owned(),
@@ -585,7 +591,13 @@ pub(crate) fn value_top_len(value: &Value) -> usize {
 /// ledger. Returns a bounded JSON report attributing live cells by storage
 /// type, call stack frame, and largest retained bindings.
 pub(crate) fn analyze_live_frames(
-    frames: &[(usize, String, String, usize, &std::collections::BTreeMap<String, Value>)],
+    frames: &[(
+        usize,
+        String,
+        String,
+        usize,
+        &std::collections::BTreeMap<String, Value>,
+    )],
     ledger: &ValueCellAccounting,
 ) -> serde_json::Value {
     use std::collections::HashSet;
@@ -809,13 +821,8 @@ mod accounting_tests {
     #[test]
     fn nested_shared_storage_is_released_after_its_last_parent() {
         let shared = sequence(vec![integer(1), integer(2)]);
-        let record = |value: Value| {
-            Value::record(
-                "test.record",
-                "test.record",
-                vec![("items", value)],
-            )
-        };
+        let record =
+            |value: Value| Value::record("test.record", "test.record", vec![("items", value)]);
         let first = record(shared.clone());
         let second = record(shared);
         let mut accounting = ValueCellAccounting::default();
@@ -914,11 +921,7 @@ pub enum Value {
 
 impl Value {
     /// Construct a compact `Value::Record` sharing an interned [`RecordShape`].
-    pub fn record<S: AsRef<str>>(
-        type_id: &str,
-        name: &str,
-        fields: Vec<(S, Value)>,
-    ) -> Self {
+    pub fn record<S: AsRef<str>>(type_id: &str, name: &str, fields: Vec<(S, Value)>) -> Self {
         let shape = SHAPE_INTERNER.with(|interner| {
             interner.borrow_mut().intern_record(
                 type_id,
@@ -1122,5 +1125,146 @@ pub fn to_wire(value: &Value) -> mncs_model::ExecutionValue {
         Value::Mask { lanes } => W::Mask {
             lanes: lanes.clone(),
         },
+    }
+}
+
+fn integer_in_ssa_bounds(value: i128, bits: u16, signed: bool) -> bool {
+    if !(1..=126).contains(&bits) {
+        return false;
+    }
+    if signed {
+        let max = (1_i128 << (bits - 1)) - 1;
+        let min = -max - 1;
+        value >= min && value <= max
+    } else {
+        value >= 0 && value <= (1_i128 << bits) - 1
+    }
+}
+
+fn has_unique_field_names(field_names: &[Arc<str>]) -> bool {
+    for (idx, field_name) in field_names.iter().enumerate() {
+        if field_names[idx + 1..]
+            .iter()
+            .any(|other| other.as_ref() == field_name.as_ref())
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// Strictly and recursively validates that a runtime [`Value`] conforms to
+/// an admitted SSA [`mncs_model::BodyType`] under the module's declared
+/// record and finite schemas. Used to fail closed at untrusted provider
+/// boundaries before any output enters a VM frame or is recorded as completed.
+pub fn value_matches_ssa_type(
+    module: &mncs_model::SsaModule,
+    ty: &mncs_model::BodyType,
+    value: &Value,
+) -> bool {
+    use mncs_model::{BodyType, SequenceBound};
+    match ty {
+        BodyType::Bool => matches!(value, Value::Boolean(_)),
+        BodyType::Named(name) if name == "bool" => matches!(value, Value::Boolean(_)),
+        BodyType::Byte => matches!(value, Value::Byte(_)),
+        BodyType::Float(float_ty) => {
+            float_ty.is_supported()
+                && matches!(value, Value::FloatBits(bits) if f64::from_bits(*bits).is_finite())
+        }
+        BodyType::Integer(int) => {
+            let Value::Integer {
+                value: raw,
+                bits,
+                signed,
+            } = value
+            else {
+                return false;
+            };
+            *bits == u32::from(int.bits)
+                && *signed == int.signed
+                && integer_in_ssa_bounds(*raw, int.bits, int.signed)
+        }
+        BodyType::Sequence { element, bound } => {
+            let Value::Sequence { elements } = value else {
+                return false;
+            };
+            let len_ok = match bound {
+                SequenceBound::Exact(n) => elements.len() == *n as usize,
+                _ => elements.len() <= bound.ceiling() as usize,
+            };
+            len_ok
+                && elements
+                    .iter()
+                    .all(|item| value_matches_ssa_type(module, element, item))
+        }
+        BodyType::Vector { element, lanes } => {
+            let Value::Vector { elements } = value else {
+                return false;
+            };
+            elements.len() == *lanes as usize
+                && elements
+                    .iter()
+                    .all(|item| value_matches_ssa_type(module, element, item))
+        }
+        BodyType::Mask { lanes } => {
+            matches!(value, Value::Mask { lanes: actual } if actual.len() == *lanes as usize)
+        }
+        BodyType::Record { identity, .. } => {
+            let Value::Record(storage) = value else {
+                return false;
+            };
+            if identity.0 != storage.type_id() {
+                return false;
+            }
+            let Some(schema) = module
+                .record_types
+                .iter()
+                .find(|record| record.identity == *identity)
+            else {
+                return false;
+            };
+            if storage.values.len() != schema.fields.len()
+                || !has_unique_field_names(&storage.shape.field_names)
+            {
+                return false;
+            }
+            schema.fields.iter().all(|(field_name, field_ty)| {
+                storage
+                    .field(field_name)
+                    .is_some_and(|field_val| value_matches_ssa_type(module, field_ty, field_val))
+            })
+        }
+        BodyType::Finite { identity, .. } => {
+            let Value::Finite(storage) = value else {
+                return false;
+            };
+            if identity.0 != storage.type_id() {
+                return false;
+            }
+            let Some(schema) = module
+                .finite_types
+                .iter()
+                .find(|finite| finite.identity == *identity)
+            else {
+                return false;
+            };
+            let Some(variant) = schema.variants.iter().find(|variant| {
+                variant.identity.0 == storage.variant_id()
+                    && variant.discriminant == storage.discriminant()
+            }) else {
+                return false;
+            };
+            if storage.values.len() != variant.payload.len()
+                || !has_unique_field_names(&storage.shape.field_names)
+            {
+                return false;
+            }
+            variant.payload.iter().all(|(field_name, field_ty)| {
+                storage
+                    .field(field_name)
+                    .is_some_and(|field_val| value_matches_ssa_type(module, field_ty, field_val))
+            })
+        }
+        BodyType::Named(_) | BodyType::GenericParam { .. } => false,
     }
 }

@@ -18,6 +18,7 @@ serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 thiserror = "2"
 sha2 = "0.10"
+ed25519-dalek = "2.2"
 
 mncs-vm-artifact-codec = { path = "../mncs-compiler/tools/vm-artifact-codec" }
 

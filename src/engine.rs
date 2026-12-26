@@ -38,7 +38,7 @@ use crate::debug::{DebugDriver, DriveExit, StopReason, SuspendRequest};
 use crate::evidence::EffectObservation;
 use crate::outcome::Outcome;
 use crate::resource::{ResourceEnvelope, ResourceUsage};
-use crate::value::{Value, ValueCellAccounting, from_wire, to_wire};
+use crate::value::{from_wire, to_wire, value_matches_ssa_type, Value, ValueCellAccounting};
 
 /// How the caller names the entry callable.
 #[derive(Debug, Clone)]
@@ -168,10 +168,9 @@ impl FunctionLiveness {
                         else_target,
                         else_arguments,
                     } => {
-                        for (target, arguments) in [
-                            (then_target, then_arguments),
-                            (else_target, else_arguments),
-                        ] {
+                        for (target, arguments) in
+                            [(then_target, then_arguments), (else_target, else_arguments)]
+                        {
                             if let Some(succ_live) = live_in.get(&target.0) {
                                 let params = block_params.get(target.0.as_str());
                                 for id in succ_live {
@@ -235,10 +234,9 @@ impl FunctionLiveness {
                     else_target,
                     else_arguments,
                 } => {
-                    for (target, arguments) in [
-                        (then_target, then_arguments),
-                        (else_target, else_arguments),
-                    ] {
+                    for (target, arguments) in
+                        [(then_target, then_arguments), (else_target, else_arguments)]
+                    {
                         if let Some(succ_live) = live_in.get(&target.0) {
                             let params = block_params.get(target.0.as_str());
                             for id in succ_live {
@@ -374,10 +372,10 @@ impl<'a> Engine<'a> {
     fn release_dead_after_call(&self, state: &mut State, caller_frame: &mut Frame) {
         self.ensure_liveness(caller_frame.function);
         let cache = self.liveness.borrow();
-        if let Some(live) = cache
-            .get(&caller_frame.function)
-            .and_then(|info| info.live_after_call.get(&(caller_frame.block.clone(), caller_frame.ip)))
-        {
+        if let Some(live) = cache.get(&caller_frame.function).and_then(|info| {
+            info.live_after_call
+                .get(&(caller_frame.block.clone(), caller_frame.ip))
+        }) {
             caller_frame.retain_live(&mut state.value_cells, live);
         }
     }
@@ -398,6 +396,10 @@ impl<'a> Engine<'a> {
                 arguments,
             );
         }
+        self.run_reference(target, arguments)
+    }
+
+    pub fn run_reference(self, target: CallTarget, arguments: Vec<Value>) -> EngineResult {
         let finish = |state: &State, outcome: Outcome| EngineResult {
             outcome,
             returned: state.completed.clone(),
@@ -1047,7 +1049,8 @@ impl<'a> Engine<'a> {
     /// terminal events here and suspend before finalizing abnormal
     /// outcomes when armed; unobserved runs finish identically.
     fn maybe_write_cell_peak_report(&self, parts: &LiveParts, outcome: &Outcome) {
-        if !matches!(outcome, Outcome::BudgetExhausted { dimension } if dimension == "memory_cells") {
+        if !matches!(outcome, Outcome::BudgetExhausted { dimension } if dimension == "memory_cells")
+        {
             return;
         }
         let Ok(report_path) = std::env::var("MNCS_VM_CELL_PEAK_REPORT") else {
@@ -1462,9 +1465,7 @@ impl<'a> Engine<'a> {
                 };
                 let input = f64::from_bits(*bits);
                 if !input.is_finite() {
-                    return halt_program(format!(
-                        "float {function} trapped on a non-finite input"
-                    ));
+                    return halt_program(format!("float {function} trapped on a non-finite input"));
                 }
                 let value = match function.as_str() {
                     "sin" => input.sin(),
@@ -2209,18 +2210,29 @@ impl<'a> Engine<'a> {
                                 });
                             }
                         }
+                        if outputs.len() != instruction.outputs.len() {
+                            return Step::Halt(Outcome::ProviderFailure {
+                                provider,
+                                detail: "provider output arity mismatch".to_owned(),
+                            });
+                        }
+                        for (output, value) in instruction.outputs.iter().zip(outputs.iter()) {
+                            if !value_matches_ssa_type(&self.module, &output.ty, value) {
+                                return Step::Halt(Outcome::ProviderFailure {
+                                    provider,
+                                    detail: format!(
+                                        "provider output does not match declared SSA type {}",
+                                        output.ty.semantic_name()
+                                    ),
+                                });
+                            }
+                        }
                         self.observe_effect(
                             state,
                             request,
                             "completed",
                             Some((provider, outputs.clone())),
                         );
-                        if outputs.len() != instruction.outputs.len() {
-                            return Step::Halt(Outcome::ProviderFailure {
-                                provider: "host-call".to_owned(),
-                                detail: "provider output arity mismatch".to_owned(),
-                            });
-                        }
                         for (output, value) in instruction.outputs.iter().zip(outputs) {
                             frame.insert_value(
                                 &mut state.value_cells,
