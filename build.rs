@@ -78,6 +78,8 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
 }
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(mncs_vm_oracle)");
+    println!("cargo:rustc-cfg=mncs_vm_oracle");
     let vm_root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("manifest dir"))
         .canonicalize()
         .expect("canonical VM root");

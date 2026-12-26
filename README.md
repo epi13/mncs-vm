@@ -1,5 +1,7 @@
 # mncs-vm
 
+Before Cargo builds, run `../mncs-compiler/tools/bootstrap_vm_oracle.sh` from this checkout. The VM uses a frozen Rust oracle in the sibling `mncs-language-stage0` directory. Keep `mncs-compiler` and `mncs-stdlib` alongside this repository. See the [compatibility notes](https://github.com/epi13/mncs-compiler/blob/main/docs/STAGE0-COMPATIBILITY.md).
+
 <!-- MNCS:generated:begin -->
 ## Project entry
 
