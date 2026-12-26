@@ -589,3 +589,11 @@ approximated.
 Current shared-node encoding, immutable admission indexes, and measurement
 contracts are specified in [SSA-ENCODING.md](SSA-ENCODING.md). Canonical
 request-envelope propagation is specified in [INTEGRATION.md](INTEGRATION.md).
+
+### Byte sequence comparisons
+
+Language profile 0.19 emits ByteSequenceCompare for equal-typed byte
+sequences. Both engines compare unsigned logical elements in lexicographic
+order, with shorter prefixes first. The operation uses one instruction,
+returns a boolean, allocates no sequence copy, and rejects nonbyte elements.
+The views tests compare normal and observed calls with Language SSA.

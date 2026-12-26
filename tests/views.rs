@@ -525,3 +525,62 @@ fn dead_caller_bindings_are_released_before_subsequent_calls() {
         loop_record.usage
     );
 }
+
+#[test]
+fn byte_sequence_comparison_agrees_in_fast_and_observed_execution() {
+    let source = r#"mncs 0.19;
+module mncs.vmcorpus.views.v1;
+fn less(a: [byte; up_to 4096], b: [byte; up_to 4096]) -> (result: bool) { return a < b; }
+fn equal(a: [byte; up_to 4096], b: [byte; up_to 4096]) -> (result: bool) { return a == b; }
+"#;
+    let (program, admitted) = mncs_vm::harness::compile_direct(source, "byte_order.mncs").unwrap();
+    let mut last = vec![128; 4096];
+    last[4095] = 129;
+    for (name, left, right, expected) in [
+        ("less", vec![255], vec![0], false),
+        ("less", vec![128; 4096], last, true),
+        ("less", vec![1], vec![1, 0], true),
+        ("equal", vec![], vec![], true),
+        ("equal", vec![0], vec![0, 0], false),
+    ] {
+        let args = vec![byte_seq(&left), byte_seq(&right)];
+        let (outcome, values) = compare(&program, &admitted, name, args.clone());
+        assert_eq!(outcome, Outcome::Completed);
+        assert_eq!(
+            values,
+            vec![mncs_model::ExecutionValue::Boolean { value: expected }]
+        );
+        let mut session = Session::open(&admitted);
+        let caps = CapabilityEnv::empty();
+        let result = session.start_debug(
+            &caps,
+            CallSpec {
+                target: CallTarget::ByName {
+                    module: MODULE.to_owned(),
+                    name: name.to_owned(),
+                },
+                arguments: args,
+                type_arguments: vec![],
+                envelope: envelope(),
+            },
+            DebugConfig {
+                policy: Default::default(),
+                stops: vec![],
+                stop_on_abnormal_terminal: false,
+            },
+        );
+        let DebugStart::Finished(finish) = result else {
+            panic!("unexpected stop")
+        };
+        assert_eq!(finish.outcome, Outcome::Completed);
+        assert_eq!(
+            finish
+                .record
+                .returned
+                .iter()
+                .map(to_wire)
+                .collect::<Vec<_>>(),
+            values
+        );
+    }
+}

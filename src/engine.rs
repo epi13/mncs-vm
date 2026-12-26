@@ -14,7 +14,7 @@
 //! Supported subset (everything else is explicit `Unsupported`):
 //! Constant, Integer, IntegerCompare, FloatConstant, Float, FloatCompare,
 //! BooleanOp, BooleanCompare,
-//! BooleanNot, ByteBitwise, ByteShift, ByteCompare, Select (scalar),
+//! BooleanNot, ByteBitwise, ByteShift, ByteCompare, ByteSequenceCompare, Select (scalar),
 //! RecordConstruct, RecordProject, FiniteConstruct,
 //! FinitePayloadProject, FiniteIsVariant, SequenceConstruct,
 //! SequenceProject, SequenceLength, SequenceReplace, SequenceCopy,
@@ -1577,6 +1577,18 @@ impl<'a> Engine<'a> {
                 }
                 Step::Continue
             }
+            SsaInstructionKind::ByteSequenceCompare { predicate } => {
+                let Some(pair) = need(2) else {
+                    return invalid(
+                        "byte sequence comparison operands were unavailable".to_owned(),
+                    );
+                };
+                let Some(value) = compare_byte_sequences(predicate, &pair[0], &pair[1]) else {
+                    return invalid("invalid byte sequence comparison".to_owned());
+                };
+                emit(&mut state.value_cells, frame, Value::Boolean(value));
+                Step::Continue
+            }
             SsaInstructionKind::ByteCompare { predicate } => {
                 let Some(pair) = need(2) else {
                     return invalid("byte comparison operands were unavailable".to_owned());
@@ -2468,6 +2480,7 @@ fn instruction_tag(kind: &SsaInstructionKind) -> &'static str {
         SsaInstructionKind::ByteBitwise { .. } => "byte_bitwise",
         SsaInstructionKind::ByteShift { .. } => "byte_shift",
         SsaInstructionKind::ByteCompare { .. } => "byte_compare",
+        SsaInstructionKind::ByteSequenceCompare { .. } => "byte_sequence_compare",
         SsaInstructionKind::Select { .. } => "select",
         SsaInstructionKind::SequenceReplace { .. } => "sequence_replace",
         SsaInstructionKind::BoundCheck { .. } => "bound_check",
@@ -2498,4 +2511,29 @@ fn instruction_tag(kind: &SsaInstructionKind) -> &'static str {
         SsaInstructionKind::HostCall { .. } => "host_call",
         SsaInstructionKind::RuntimeCheck { .. } => "runtime_check",
     }
+}
+
+/// Both execution paths compare the logical view, including its length.
+/// Reject malformed values even when an earlier byte already differs.
+pub(crate) fn compare_byte_sequences(predicate: &str, left: &Value, right: &Value) -> Option<bool> {
+    let (Value::Sequence { elements: a }, Value::Sequence { elements: b }) = (left, right) else {
+        return None;
+    };
+    let byte = |v: &Value| match v {
+        Value::Byte(n) => Some(*n),
+        _ => None,
+    };
+    if !a.iter().chain(b.iter()).all(|v| byte(v).is_some()) {
+        return None;
+    }
+    let order = a.iter().map(byte).cmp(b.iter().map(byte));
+    Some(match predicate {
+        "eq" => order.is_eq(),
+        "ne" => order.is_ne(),
+        "lt" => order.is_lt(),
+        "le" => order.is_le(),
+        "gt" => order.is_gt(),
+        "ge" => order.is_ge(),
+        _ => return None,
+    })
 }

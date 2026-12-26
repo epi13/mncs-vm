@@ -174,6 +174,12 @@ enum CompiledInst {
         lhs: Option<u32>,
         rhs: Option<u32>,
     },
+    ByteSequenceCompare {
+        out: Option<u32>,
+        predicate: String,
+        lhs: Option<u32>,
+        rhs: Option<u32>,
+    },
     ByteCompare {
         out: Option<u32>,
         pred: Option<CmpPred>,
@@ -620,6 +626,7 @@ fn instruction_tag(kind: &SsaInstructionKind) -> &'static str {
         SsaInstructionKind::ByteBitwise { .. } => "byte_bitwise",
         SsaInstructionKind::ByteShift { .. } => "byte_shift",
         SsaInstructionKind::ByteCompare { .. } => "byte_compare",
+        SsaInstructionKind::ByteSequenceCompare { .. } => "byte_sequence_compare",
         SsaInstructionKind::Select { .. } => "select",
         SsaInstructionKind::SequenceReplace { .. } => "sequence_replace",
         SsaInstructionKind::BoundCheck { .. } => "bound_check",
@@ -1089,6 +1096,19 @@ impl CompiledFunction {
                             out,
                             op,
                             raw_op: operator.clone(),
+                            lhs,
+                            rhs,
+                        }
+                    }
+                    SsaInstructionKind::ByteSequenceCompare { predicate } => {
+                        let (lhs, rhs) = if inst.inputs.len() == 2 {
+                            (in_slot(0), in_slot(1))
+                        } else {
+                            (None, None)
+                        };
+                        CompiledInst::ByteSequenceCompare {
+                            out,
+                            predicate: predicate.clone(),
                             lhs,
                             rhs,
                         }
@@ -2702,6 +2722,32 @@ pub(crate) fn run_fast(
                     };
                     if let Some(o) = *out {
                         frame.insert_slot(&mut value_cells, o, Value::Byte(res));
+                    }
+                    None
+                }
+                CompiledInst::ByteSequenceCompare {
+                    out,
+                    predicate,
+                    lhs,
+                    rhs,
+                } => {
+                    let pair = lhs.zip(*rhs).and_then(|(l, r)| {
+                        frame.slots[l as usize]
+                            .as_ref()
+                            .zip(frame.slots[r as usize].as_ref())
+                    });
+                    let Some((a, b)) = pair else {
+                        break 'drive Outcome::InvalidRequest {
+                            reason: "byte sequence comparison operands were unavailable".to_owned(),
+                        };
+                    };
+                    let Some(value) = crate::engine::compare_byte_sequences(predicate, a, b) else {
+                        break 'drive Outcome::InvalidRequest {
+                            reason: "invalid byte sequence comparison".to_owned(),
+                        };
+                    };
+                    if let Some(o) = *out {
+                        frame.insert_slot(&mut value_cells, o, Value::Boolean(value));
                     }
                     None
                 }
