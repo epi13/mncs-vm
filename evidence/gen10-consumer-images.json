@@ -1,0 +1,258 @@
+{
+  "base": "b0e48f72920062ca06b1f0292e58148dfc59088d",
+  "compiler_image": "fc3e7d7ed57307ec2da2a7476e7aad9c6639c7c2fa5b623b9a62aa23b4b34a36",
+  "images": {
+    "fs_durable_create": {
+      "payload": "f5967828246b6c5efecfc71d8e89a7a40577b8cc04cc42a2cd343145cba756cb",
+      "sources": [
+        [
+          "00_fs_durable.mncs",
+          "809249d91b1143dc5f270cf396df5a18e02ff59c9b9a3f33ba2b1753ad7120bf"
+        ]
+      ],
+      "tables": [
+        3,
+        18,
+        36,
+        79,
+        1,
+        1
+      ],
+      "operations": [
+        24,
+        14,
+        15,
+        31,
+        24
+      ],
+      "length": 1868
+    },
+    "fs_read_regular_64": {
+      "payload": "30585ece6cd1ea3ad5007266e55efed7603f3fe5e8a0a45e0765e8cd97669bbd",
+      "sources": [
+        [
+          "00_fs_durable.mncs",
+          "809249d91b1143dc5f270cf396df5a18e02ff59c9b9a3f33ba2b1753ad7120bf"
+        ]
+      ],
+      "tables": [
+        5,
+        37,
+        51,
+        105,
+        1,
+        2
+      ],
+      "operations": [
+        0,
+        3,
+        31,
+        31,
+        23,
+        30
+      ],
+      "length": 2892
+    },
+    "run_one_arg": {
+      "payload": "0c676bc4cff14c0555e03f46da78c573d9cf3fe6b104c2ef0ecd031e7823b302",
+      "sources": [
+        [
+          "00_process.mncs",
+          "6043a3aa2be1c664fa7004cc68f1d28874df261cc4834c47b89d99dbba35b4f4"
+        ],
+        [
+          "01_process_live.mncs",
+          "0b9db5f45c3e9079fd57c947845b640dcd9e67ca39f2acec42d7fe925451062d"
+        ]
+      ],
+      "tables": [
+        3,
+        6,
+        19,
+        21,
+        1,
+        0
+      ],
+      "operations": [
+        32
+      ],
+      "length": 912
+    },
+    "start_cancel_reap": {
+      "payload": "2943b2dd184aa08b45b26a51866a9d036c92a143de54598629d6d8c0980d697b",
+      "sources": [
+        [
+          "00_process.mncs",
+          "6043a3aa2be1c664fa7004cc68f1d28874df261cc4834c47b89d99dbba35b4f4"
+        ],
+        [
+          "01_process_live.mncs",
+          "0b9db5f45c3e9079fd57c947845b640dcd9e67ca39f2acec42d7fe925451062d"
+        ]
+      ],
+      "tables": [
+        5,
+        13,
+        28,
+        43,
+        1,
+        0
+      ],
+      "operations": [
+        33,
+        35,
+        36
+      ],
+      "length": 1440
+    }
+  },
+  "native_tests": {
+    "debug_dag_tests.mncs": 2,
+    "engine_tests.mncs": 4,
+    "indexed_fs_tests.mncs": 2,
+    "loader_alpine_tests.mncs": 5,
+    "policy_tests.mncs": 3,
+    "process_values_tests.mncs": 2,
+    "scalar_tests.mncs": 3,
+    "session_cli_tests.mncs": 2
+  },
+  "filesystem": {
+    "created_and_read_in_separate_processes": [
+      11,
+      64
+    ],
+    "effects_per_call": 5,
+    "denied_mutation": "generation only",
+    "bad_pin": "no observations"
+  },
+  "process": {
+    "1": {
+      "outcome": 3,
+      "effects": [
+        {
+          "kind": "process_start",
+          "provenance": "process:start:status=Running:has_handle=true:detail="
+        },
+        {
+          "kind": "process_cancel",
+          "provenance": "process:process_cancel:status=Cancelled:cleanup=Some(true)"
+        },
+        {
+          "kind": "process_reap",
+          "provenance": "process:process_reap:status=Cancelled:cleanup=Some(true)"
+        }
+      ]
+    },
+    "2": {
+      "outcome": 30081,
+      "effects": []
+    },
+    "3": {
+      "outcome": 60031,
+      "effects": []
+    },
+    "4": {
+      "outcome": 30081,
+      "effects": []
+    },
+    "5": {
+      "outcome": 60003,
+      "effects": [
+        {
+          "kind": "process_start",
+          "provenance": "process:start:status=Running:has_handle=true:detail="
+        },
+        {
+          "kind": "process_cancel",
+          "provenance": "process:process_cancel:status=Cancelled:cleanup=Some(true)"
+        },
+        {
+          "kind": "process_reap",
+          "provenance": "process:process_reap:status=Cancelled:cleanup=Some(true)"
+        }
+      ]
+    },
+    "6": {
+      "outcome": 30084,
+      "effects": [
+        {
+          "kind": "process_start",
+          "provenance": "process:start:status=Running:has_handle=true:detail="
+        },
+        {
+          "kind": "process_cancel",
+          "provenance": "process:process_cancel:status=Cancelled:cleanup=Some(true)"
+        },
+        {
+          "kind": "process_reap",
+          "provenance": "process:process_reap:status=Cancelled:cleanup=Some(true)"
+        }
+      ]
+    },
+    "7": {
+      "outcome": 60033,
+      "effects": [
+        {
+          "kind": "process_start",
+          "provenance": "process:start:status=Running:has_handle=true:detail="
+        },
+        {
+          "kind": "process_cancel",
+          "provenance": "process:process_cancel:status=Cancelled:cleanup=Some(true)"
+        },
+        {
+          "kind": "process_reap",
+          "provenance": "process:process_reap:status=Cancelled:cleanup=Some(true)"
+        }
+      ]
+    },
+    "8": {
+      "outcome": 3,
+      "effects": [
+        {
+          "kind": "process_start",
+          "provenance": "process:start:status=Running:has_handle=true:detail="
+        },
+        {
+          "kind": "process_cancel",
+          "provenance": "process:process_cancel:status=Cancelled:cleanup=Some(true)"
+        },
+        {
+          "kind": "process_reap",
+          "provenance": "process:process_reap:status=Cancelled:cleanup=Some(true)"
+        }
+      ]
+    },
+    "observe": [
+      {
+        "kind": "process_start",
+        "provenance": "process:start:status=Running:has_handle=true:detail="
+      },
+      {
+        "kind": "process_observe",
+        "provenance": "process:process_observe:status=Running:cleanup=Some(false)"
+      },
+      {
+        "kind": "process_cancel",
+        "provenance": "process:process_cancel:status=Cancelled:cleanup=Some(true)"
+      },
+      {
+        "kind": "process_reap",
+        "provenance": "process:process_reap:status=Cancelled:cleanup=Some(true)"
+      }
+    ],
+    "slow_echo": [
+      {
+        "kind": "process_run",
+        "provenance": "process:exit=Some(0):stdout_sha256:edeaaff3f1774ad2888673770c6d64097e391bc362d7d6fb34982ddf0efd18cb:stderr_sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    ],
+    "echo": [
+      {
+        "kind": "process_run",
+        "provenance": "process:exit=Some(0):stdout_sha256:edeaaff3f1774ad2888673770c6d64097e391bc362d7d6fb34982ddf0efd18cb:stderr_sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    ]
+  },
+  "limitation": "Fast echo returned exit 0 and abc LF but provider success=false. Delayed echo reported success. The VM preserves both fields."
+}

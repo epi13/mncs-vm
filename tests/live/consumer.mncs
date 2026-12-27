@@ -1,0 +1,58 @@
+mncs 0.19;
+module mncs.vm.live.consumer;
+use mncs.vm.arguments.v1 as args;
+use mncs.vm.loader.v1 as loader;
+use mncs.vm.bytecode.v1 as bc;
+use mncs.vm.engine.v1 as engine;
+use mncs.vm.types.v1 as types;
+use mncs.vm.authority.v1 as cap;
+use mncs.vm.indexed_fs.v1 as fs;
+use mncs.vm.session.v1 as session;
+
+fn create(image: [byte; up_to 4096], pin: [byte; 32], name: [byte; up_to 64],
+          content: [byte; up_to 64], grant: bool) -> (result: u64)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let dec: loader.DecodeResult = loader.decode_bytecode(image);
+    if !dec.ok || dec.program.artifact_digest != pin { return 901; }
+    let p: bc.VmProgram = bc.VmProgram { ..dec.program, required_caps: replace(dec.program.required_caps,0,7), required_cap_count: 1 };
+    let a: args.Span = args.bytes(types.pool_init(),name,64);
+    let b: args.Span = args.bytes(a.pool,content,64);
+    if !a.ok || !b.ok { return 902; }
+    let req: session.CallRequest = session.CallRequest { mode: 0, target_hash: 42, type_args_hash: 0,
+        args: [a.value,b.value], has_envelope_override: false, envelope_override: types.default_envelope() };
+    let denied: [bool; 32] = [false;32];
+    let writes: [bool; 32] = replace(replace(denied,14,grant),15,true);
+    let binding: fs.Binding = fs.Binding { digest: pin, capability_id: 7, allowed: replace(replace(writes,24,true),31,true) };
+    let done: engine.VmState = fs.run_with_pool(p,req,cap.cap_env_grant(cap.cap_env_empty(),7),binding,b.pool);
+    if done.outcome.kind != 0 { return 10000 * done.outcome.kind + done.outcome.code; }
+    if !done.has_returned || done.returned.kind != 5 || done.returned.pool_len != 7 { return 903; }
+    let off: u64 = done.returned.pool_offset;
+    if done.pool.items[off].scalar != 0 || done.pool.items[off+4].scalar != content.len
+        || done.pool.items[off+6].scalar != 1 { return 904; }
+    return done.effects.count;
+}
+
+fn read(image: [byte; up_to 4096], pin: [byte;32], name: [byte; up_to 64]) -> (result: [byte; up_to 64])
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let dec: loader.DecodeResult = loader.decode_bytecode(image);
+    if !dec.ok || dec.program.artifact_digest != pin { return []; }
+    let p: bc.VmProgram = bc.VmProgram { ..dec.program, required_caps: replace(dec.program.required_caps,0,7), required_cap_count: 1 };
+    let a: args.Span = args.bytes(types.pool_init(),name,64);
+    let req: session.CallRequest = session.CallRequest { mode: 0, target_hash: 42, type_args_hash: 0,
+        args: [a.value], has_envelope_override: false, envelope_override: types.default_envelope() };
+    let denied: [bool;32] = [false;32];
+    let list: [bool;32] = replace(replace(replace(denied,0,true),3,true),23,true);
+    let binding: fs.Binding = fs.Binding { digest: pin, capability_id: 7, allowed: replace(replace(list,30,true),31,true) };
+    let done: engine.VmState = fs.run_with_pool(p,req,cap.cap_env_grant(cap.cap_env_empty(),7),binding,a.pool);
+    if done.outcome.kind != 0 || !done.has_returned { return []; }
+    let result_bytes: fs.Operand = fs.operand(done.pool,done.returned,true);
+    return result_bytes.data;
+}

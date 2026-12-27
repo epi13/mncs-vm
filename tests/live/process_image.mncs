@@ -1,0 +1,44 @@
+mncs 0.19;
+module mncs.vm.live.process_image;
+use mncs.vm.process_host.v1 as host;
+use mncs.vm.types.v1 as types;
+use mncs.vm.engine.v1 as engine;
+use mncs.vm.authority.v1 as cap;
+
+// Mode 0 runs echo. Mode 1 exercises the full sleep lifecycle.
+// Modes 2–5 deny the grant, underfund cleanup, deny a required cleanup
+// operation, or interrupt after launch to exercise owner cleanup.
+// Mode 6 denies observation after start. Modes 7 and 8 provide exactly
+// three effects with and without an additional observation instruction.
+fn exercise(image: [byte; up_to 4096], pin: [byte;32], mode: u64) -> (result: u64)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let defaults: [bool;5] = [true;5];
+    let all: [bool;5] = replace(defaults,2,mode != 6);
+    let binding: host.Binding = host.Binding { digest: pin, allowed: replace(all,4,mode != 4) };
+    let caps: cap.CapabilityEnv = cap.cap_env_grant(cap.cap_env_empty(),select(mode == 2,9,8));
+    let env: types.ResourceEnvelope = types.ResourceEnvelope { ..types.default_envelope(),
+        effects_limit: select(mode == 3,2,select(mode >= 7,3,8)), steps_limit: select(mode == 5,22,1000) };
+    let sleep: [byte; up_to 1024] = [47,117,115,114,47,98,105,110,47,115,108,101,101,112];
+    let echo: [byte; up_to 1024] = [47,117,115,114,47,98,105,110,47,101,99,104,111];
+    let msg: [byte; up_to 1024] = [97,98,99];
+    let seconds: [byte; up_to 1024] = [50];
+    let done: engine.VmState = host.run(image,binding,caps,select(mode == 0,echo,sleep),
+        select(mode == 0,msg,seconds),[47,116,109,112],3000,env);
+    if done.outcome.kind != 0 { return 10000 * done.outcome.kind + done.outcome.code * 10 + done.usage.effects; }
+    if !done.has_returned || done.returned.kind != 5 { return 901; }
+    let off: u64 = done.returned.pool_offset;
+    if mode == 0 {
+        if done.returned.pool_len != 9 || done.pool.items[off].scalar != 0 || done.pool.items[off+1].scalar != 1 { return 902; }
+        let stdout: types.VmValue = done.pool.items[off+4];
+        let n: u64 = stdout.pool_offset;
+        if stdout.pool_len != 4 || done.pool.items[n].scalar != 97 || done.pool.items[n+1].scalar != 98
+            || done.pool.items[n+2].scalar != 99 || done.pool.items[n+3].scalar != 10 { return 903; }
+    } else {
+        if done.returned.pool_len != 36 || done.pool.items[off].aux != 2
+            || done.pool.items[off+31].scalar != 1 || done.pool.items[off+32].scalar != 1 { return 904; }
+    }
+    if mode == 0 && done.pool.items[off+2].scalar != 1 { return 905; }
+    return done.effects.count;
+}

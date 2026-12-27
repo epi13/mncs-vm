@@ -141,7 +141,7 @@ fn execute(prog: bc.VmProgram, initial: engine.VmState, binding: Binding) -> (re
     effect fs_read authorized_by fs_root
     effect fs_write authorized_by fs_root
 {
-    iterate j up_to 4 carrying state: engine.VmState = initial {
+    iterate j up_to 1024 carrying state: engine.VmState = initial {
         if state.halted { return state; }
         next state = chunk(prog, state, binding);
     }
@@ -193,6 +193,17 @@ fn run_call(prog: bc.VmProgram, req: session.CallRequest, caps: cap.CapabilityEn
     effect fs_read authorized_by fs_root
     effect fs_write authorized_by fs_root
 {
+    return run_with_pool(prog, req, caps, binding, types.pool_init());
+}
+
+// The trusted entry adapter builds each composite argument in this pool.
+fn run_with_pool(prog: bc.VmProgram, req: session.CallRequest, caps: cap.CapabilityEnv,
+    binding: Binding, pool: types.ValuePool) -> (result: engine.VmState)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
     let empty: engine.VmState = engine.init_state(bc.program_init(), 0, [], types.default_envelope(), cap.cap_env_empty(), cap.provider_table_empty());
     let check: bc.VerifyResult = bc.verify_program(prog);
     if !check.ok { return engine.halt_with(empty, types.outcome_invalid_request(check.detail_code)); }
@@ -204,5 +215,5 @@ fn run_call(prog: bc.VmProgram, req: session.CallRequest, caps: cap.CapabilityEn
     if dec.status != 0 { return engine.halt_with(empty, types.outcome_invalid_request(dec.status +% 10)); }
     let env: types.ResourceEnvelope = select(req.has_envelope_override, session.tighten_envelope(prog.envelope, req.envelope_override), prog.envelope);
     let initial: engine.VmState = engine.init_state(prog, dec.index, req.args, env, caps, cap.provider_table_empty());
-    return execute(prog, initial, binding);
+    return execute(prog, engine.VmState { ..initial, pool: pool }, binding);
 }

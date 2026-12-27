@@ -1,0 +1,33 @@
+mncs 0.19;
+module mncs.vm.tests.process_values;
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.vm.types.v1 as types;
+use mncs.vm.arguments.v1 as args;
+use mncs.vm.process_values.v1 as values;
+use mncs.std.process.v1 as proc;
+
+test span_roundtrip_and_foreign_pool() -> (result: TestResult) {
+    let empty: types.ValuePool = types.pool_init();
+    let payload: [byte; up_to 1024] = [0,128,255];
+    let saved: args.Span = args.bytes(empty,payload,3);
+    let too_long: args.Span = args.bytes(empty,payload,2);
+    let read: values.Text = values.text(saved.pool,saved.value);
+    let foreign: values.Text = values.text(empty,saved.value);
+    let malformed: values.Launch = values.decode(saved.pool,saved.value);
+    return from_assertion(equals_bool(true,saved.ok && !too_long.ok && read.valid
+        && read.data == payload && !foreign.valid && !malformed.valid,20901));
+}
+
+test process_result_fields_and_pool_limit() -> (result: TestResult) {
+    let r: proc.ProcessResult = proc.ProcessResult { exit_code: 17, has_exit_code: true, success: false,
+        timed_out: false, stdout: [65], stderr: [66], stdout_truncated: false, stderr_truncated: true, duration_ms: 40 };
+    let empty: types.ValuePool = types.pool_init();
+    let out: args.Span = values.completed(empty,r);
+    let full: args.Span = values.completed(types.ValuePool { ..empty, len: 4095 },r);
+    let start: u64 = out.value.pool_offset;
+    return from_assertion(equals_bool(true,out.ok && !full.ok && out.value.pool_len == 9
+        && out.pool.items[start].signed && out.pool.items[start].scalar == 17
+        && out.pool.items[start+4].pool_offset == 0 && out.pool.items[start+5].pool_offset == 1
+        && out.pool.items[start+7].scalar == 1 && out.pool.items[start+8].scalar == 40,20902));
+}

@@ -24,7 +24,7 @@ After the callable table it reads one 8-byte little-endian descriptor per
 iteration region. The four u16 fields are global header block, nonzero
 activation limit, parent index and parent-present flag. A parent must
 precede its child. A pre-tested loop with 64 body executions permits 65
-header activations. Execution remains bounded to 4096 steps.
+header activations. The indexed executor checks the artifact step budget across up to 1024 chunks of 1024 steps.
 
 ## Live qualification
 
@@ -50,3 +50,60 @@ effects before launch and exposes observations without exporting the token.
 It is a typed transaction, with general process HostCall decoding and
 multiple concurrent children still open. The native VM and fixtures were
 run by the research language toolchain. No system executable was replaced.
+
+## Complete consumer images
+
+The native full-image compiler now passes Platform's original function
+arguments through a live value pool. The trusted adapter constructs spans
+with arguments.bytes before execution. Use the digest and operation list
+of an independently reviewed image. The create and read fixtures in
+tests/live/consumer.mncs accept a byte image, its expected 32-byte payload
+digest and a filename. Create also takes content and a write-grant flag.
+The tests run the real Platform function and its callees. The image has
+no synthetic argument wrapper. The indexed loop now permits enough metered
+steps for the complete 1024-entry search. Each step still passes through
+the original resource envelope.
+
+### Process HostCalls
+
+The process_host.run entry takes a verified MNCSVM01 image, independent
+binding, VM capability environment, program, one argument, working
+directory, deadline and resource envelope. It accepts the qualified
+Platform ABI with one non-generic local entry 42. The binding selects
+operations 32 through 36 in order. The outer process_capability must still
+authorize the actual executable. Capability 8 alone grants no OS access.
+
+* Slot 32 decodes a request and returns all nine ProcessResult fields.
+* Slot 33 starts one owned child. It requires cancellation and reap grants
+  and reserves two additional effects before launching.
+* Slots 34, 35 and 36 observe, cancel and reap the active generation.
+  The host token stays in the owner. The VM uses a local opaque tag
+  (kind 9) with a monotonically increasing generation. No handles enter
+  through the external argument ABI. A reaped generation is no longer live.
+* A stopped execution with an outstanding child cancels and reaps it,
+  charging the cleanup operations. An unconfirmed cleanup produces a
+  provider failure. Returning normally with an open handle is an error.
+
+The process ABI uses the pinned std.process declaration layout. Request
+and resource record indices are 3 and 2. The decoder validates pool ranges,
+word widths, counts, byte cells, deadline and capture limits. It accepts
+up to 256 argv entries, each up to 1024 bytes, within the 4096-cell pool.
+The public Platform fixtures use a single argument. Inline stdin is limited
+to 1024 bytes. Environment entries, chunked stdin and paged capture remain
+unsupported. The owner supports one active child, a maximum of 1024 VM
+steps and no cross-session handles. It does not implement a general
+multi-child scheduler. The existing typed cancel_scope entry remains
+available for callers that already have a standard ProcessRequest.
+
+### Live test interpretation
+
+The tests/live/process_image.mncs entry reports a count on success. For
+VM failures it returns 10000 times the outcome kind plus 10 times its code
+plus effects charged. Mode 0 checks the exit status and stdout bytes of
+echo. Return 905 means those checks passed while the provider reported
+success=false. This occurred on the fast Fedora echo. A delayed helper
+returned the same bytes and exit code with success=true. Do not infer
+success from exit code alone. Modes 1–8 exercise normal cleanup, grant and
+budget refusals, step exhaustion and conditional observation. The
+observation variant adds one standard observe call before cancellation.
+See evidence/gen10-consumer-images.json for outcomes and exact digests.

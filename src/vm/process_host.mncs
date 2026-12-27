@@ -1,0 +1,188 @@
+mncs 0.19;
+module mncs.vm.process_host.v1;
+use mncs.vm.types.v1 as types;
+use mncs.vm.engine.v1 as engine;
+use mncs.vm.authority.v1 as cap;
+use mncs.vm.session.v1 as session;
+use mncs.vm.loader.v1 as loader;
+use mncs.vm.bytecode.v1 as bc;
+use mncs.vm.arguments.v1 as args;
+use mncs.vm.process_values.v1 as values;
+use mncs.std.process.v1 as proc;
+
+// The provider token never becomes a VM value. A generation is meaningful
+// only within one run, which accepts no handle-valued input from its caller.
+record Binding { digest: [byte;32], allowed: [bool;5] }
+record Owner {
+    vm: engine.VmState,
+    active: bool,
+    cancelled: bool,
+    generation: u64,
+    handle: proc.ProcessHandle
+}
+
+fn halt(o: Owner, reason: types.VmOutcome) -> (result: Owner) {
+    return Owner { ..o, vm: engine.halt_with(o.vm,reason) };
+}
+
+fn refuse(o: Owner, inst: bc.InstrDef, authorized: bool) -> (result: Owner) {
+    let log: cap.EffectLog = cap.effect_log_push(o.vm.effects,inst.aux,inst.aux2,2,inst.arg_count,authorized,false);
+    let reason: types.VmOutcome = select(authorized,types.outcome_provider_failure(8,61),types.outcome_capability_denied(inst.aux,inst.aux2));
+    return halt(Owner { ..o, vm: engine.VmState { ..o.vm, effects: log } },reason);
+}
+
+fn commit(o: Owner, inst: bc.InstrDef, result_span: args.Span) -> (result: Owner) {
+    let log: cap.EffectLog = cap.effect_log_push(o.vm.effects,8,inst.aux2,2,1,true,result_span.ok);
+    let st: engine.VmState = engine.VmState { ..o.vm, effects: log };
+    if !result_span.ok { return halt(Owner { ..o, vm: st },types.outcome_budget_exhausted(2)); }
+    let top: u64 = st.frame_depth - 1;
+    let done: engine.VmState = engine.commit_slot_and_advance(st,top,st.frames[top],inst.dst,result_span.value,result_span.pool);
+    return Owner { ..o, vm: done };
+}
+
+fn invoke(o: Owner, inst: bc.InstrDef, arg: types.VmValue, binding: Binding) -> (result: Owner)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let op: u64 = inst.aux2;
+    let pool: types.ValuePool = o.vm.pool;
+    if op == 32 || op == 33 {
+        if o.active { return refuse(o,inst,true); }
+        let launch: values.Launch = values.decode(pool,arg);
+        if !launch.valid { return refuse(o,inst,true); }
+        if op == 32 {
+            let r: proc.ProcessResult = proc.run(launch.request);
+            return commit(o,inst,values.completed(pool,r));
+        }
+        if !binding.allowed[3] || !binding.allowed[4] { return refuse(o,inst,false); }
+        if o.vm.envelope.effects_limit - o.vm.usage.effects < 2 { return halt(o,types.outcome_budget_exhausted(3)); }
+        let start: proc.ProcessStartResult = proc.start(launch.request);
+        let owned: Owner = Owner { ..o, active: start.has_handle, handle: start.handle, generation: o.generation + 1, cancelled: false };
+        let token: types.VmValue = types.VmValue { ..types.unit_value(), kind: 9, scalar: owned.generation };
+        let obs: args.Span = values.observation(pool,start.observation);
+        if !obs.ok { return commit(owned,inst,obs); }
+        return commit(owned,inst,values.pack(obs.pool,5,[token,types.bool_value(start.has_handle),obs.value]));
+    }
+    if !o.active || arg.kind != 9 || arg.scalar != o.generation { return refuse(o,inst,true); }
+    if op == 34 {
+        let seen: proc.ProcessObservation = proc.observe(o.handle);
+        return commit(o,inst,values.observation(pool,seen));
+    }
+    if op == 35 {
+        let cancelled: proc.ProcessObservation = proc.cancel(o.handle);
+        return commit(Owner { ..o, cancelled: true },inst,values.observation(pool,cancelled));
+    }
+    let final: proc.ProcessObservation = proc.reap(o.handle);
+    let closed: Owner = Owner { ..o, active: false };
+    if !final.has_cleanup_result || !final.cleanup_complete || !final.launcher_reaped {
+        return refuse(closed,inst,true);
+    }
+    return commit(closed,inst,values.observation(pool,final));
+}
+
+// A malformed cancel/reap must not spend the last cleanup credit.
+fn consumes_reserve(p: bc.VmProgram, o: Owner, inst: bc.InstrDef) -> (result: bool) {
+    if inst.aux != 8 || (inst.aux2 != 36 && (inst.aux2 != 35 || o.cancelled))
+        || inst.arg_count != 1 || inst.arg_start >= p.arg_slot_count { return false; }
+    let f: engine.VmFrame = o.vm.frames[o.vm.frame_depth-1];
+    let slots: u64 = p.functions[f.fn_index].slot_count;
+    let index: u64 = p.arg_slots[inst.arg_start];
+    if index >= slots || inst.dst >= slots { return false; }
+    return f.slot_live[index] && f.slots[index].kind == 9 && f.slots[index].scalar == o.generation;
+}
+
+fn dispatch(p: bc.VmProgram, o: Owner, inst: bc.InstrDef, b: Binding) -> (result: Owner)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let st: engine.VmState = o.vm;
+    let m: types.MeterResult = types.charge_step(st.usage,st.envelope);
+    if !m.ok { return halt(Owner { ..o, vm: engine.VmState { ..st, usage: m.usage } },m.outcome); }
+    let op: u64 = inst.aux2;
+    let reserve: u64 = select(o.cancelled,1,2);
+    if o.active && st.envelope.effects_limit - m.usage.effects <= reserve && !consumes_reserve(p,o,inst) {
+        return halt(Owner { ..o, vm: engine.VmState { ..st, usage: m.usage } },types.outcome_budget_exhausted(3));
+    }
+    let e: types.MeterResult = types.charge_effect(m.usage,st.envelope);
+    let paid: Owner = Owner { ..o, vm: engine.VmState { ..st, usage: e.usage } };
+    if !e.ok { return halt(paid,e.outcome); }
+    if inst.aux != 8 || !cap.cap_is_granted(st.caps,8) || op < 32 || op > 36 { return refuse(paid,inst,false); }
+    if !b.allowed[op-32] { return refuse(paid,inst,false); }
+    let frame: engine.VmFrame = st.frames[st.frame_depth-1];
+    let slots: u64 = p.functions[frame.fn_index].slot_count;
+    if inst.arg_count != 1 || inst.arg_start >= p.arg_slot_count || inst.dst >= slots { return refuse(paid,inst,true); }
+    let index: u64 = p.arg_slots[inst.arg_start];
+    if index >= slots { return refuse(paid,inst,true); }
+    if !frame.slot_live[index] { return refuse(paid,inst,true); }
+    return invoke(paid,inst,frame.slots[index],b);
+}
+
+fn advance(p: bc.VmProgram, o: Owner, b: Binding) -> (result: Owner)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let st: engine.VmState = o.vm;
+    let f: engine.VmFrame = st.frames[st.frame_depth-1];
+    let block: bc.BlockDef = p.blocks[f.block_index];
+    if f.ip < block.instr_count {
+        let inst: bc.InstrDef = p.instrs[block.instr_start+f.ip];
+        if inst.opcode == 31 { return dispatch(p,o,inst,b); }
+        if inst.opcode == 32 { return halt(o,types.outcome_unsupported(32)); }
+    }
+    return Owner { ..o, vm: engine.step_once(p,st) };
+}
+
+fn cleanup(o: Owner) -> (result: engine.VmState)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    if !o.active { return o.vm; }
+    if !o.cancelled {
+        let cancel: proc.ProcessObservation = proc.cancel(o.handle);
+        let m: types.MeterResult = types.charge_effect(o.vm.usage,o.vm.envelope);
+        let log: cap.EffectLog = cap.effect_log_push(o.vm.effects,8,35,2,1,true,cancel.cancellation_requested);
+        return close_child(o.handle,engine.VmState { ..o.vm, usage: m.usage, effects: log });
+    }
+    return close_child(o.handle,o.vm);
+}
+
+fn close_child(handle: proc.ProcessHandle, st: engine.VmState) -> (result: engine.VmState)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let r: proc.ProcessObservation = proc.reap(handle);
+    let m: types.MeterResult = types.charge_effect(st.usage,st.envelope);
+    let ok: bool = r.has_cleanup_result && r.cleanup_complete && r.launcher_reaped;
+    let log: cap.EffectLog = cap.effect_log_push(st.effects,8,36,2,1,true,ok);
+    let done: engine.VmState = engine.VmState { ..st, usage: m.usage, effects: log };
+    if !ok || st.outcome.kind == 0 { return engine.halt_with(done,types.outcome_provider_failure(8,62)); }
+    return done;
+}
+
+fn run(image: [byte; up_to 4096], binding: Binding, caps: cap.CapabilityEnv,
+       program: [byte; up_to 1024], arg: [byte; up_to 1024], cwd: [byte; up_to 1024],
+       deadline: u64, limits: types.ResourceEnvelope) -> (result: engine.VmState)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let invalid: engine.VmState = engine.init_state(bc.program_init(),0,[],limits,caps,cap.provider_table_empty());
+    let dec: loader.DecodeResult = loader.decode_bytecode(image);
+    let p: bc.VmProgram = dec.program;
+    if !dec.ok || p.artifact_digest != binding.digest || caps.granted_count > 16 || p.callable_count != 1
+        || p.callables[0].fn_id_hash != 42 || p.callables[0].is_generic { return invalid; }
+    let a: args.Span = args.bytes(types.pool_init(),program,1024);
+    let b: args.Span = args.bytes(a.pool,arg,1024);
+    let c: args.Span = args.bytes(b.pool,cwd,1024);
+    if !a.ok || !b.ok || !c.ok { return invalid; }
+    let env: types.ResourceEnvelope = session.tighten_envelope(p.envelope,limits);
+    let init: engine.VmState = engine.init_state(p,p.callables[0].fn_index,
+        [a.value,b.value,c.value,types.int_value(64,false,deadline)],env,caps,cap.provider_table_empty());
+    let start: Owner = Owner { vm: engine.VmState { ..init, pool: c.pool }, active: false,
+        cancelled: false, generation: 0, handle: proc.ProcessHandle { token: [0;32] } };
+    iterate i up_to 1024 carrying o: Owner = start {
+        if o.vm.halted || o.vm.frame_depth == 0 { return cleanup(o); }
+        next o = advance(p,o,binding);
+    }
+    if o.vm.halted { return cleanup(o); }
+    return cleanup(halt(o,types.outcome_budget_exhausted(0)));
+}

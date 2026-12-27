@@ -1,0 +1,149 @@
+mncs 0.19;
+module mncs.vm.process_values.v1;
+use mncs.vm.types.v1 as types;
+use mncs.vm.arguments.v1 as args;
+use mncs.std.process.v1 as proc;
+
+// Positional ABI of the pinned std.process declaration closure.
+// Reject unsupported fields rather than dropping launch constraints.
+record Text { valid: bool, data: [byte; up_to 1024] }
+fn range_ok(p: types.ValuePool, v: types.VmValue) -> (result: bool) {
+    return p.len <= 4096 && v.pool_offset <= p.len && v.pool_len <= p.len -% v.pool_offset;
+}
+fn text(p: types.ValuePool, v: types.VmValue) -> (result: Text) {
+    let bad: Text = Text { valid: false, data: [] };
+    if !range_ok(p,v) || (v.kind != 7 && v.kind != 8) || v.aux != 2 || v.pool_len > 1024 || v.pool_len > v.aux2 { return bad; }
+    iterate i up_to 1024 carrying buf: [byte;1024] = [0;1024] {
+        if i >= v.pool_len { return Text { valid: true, data: buf[0..i] }; }
+        let cell: types.VmValue = p.items[v.pool_offset+i];
+        if cell.kind != 2 || cell.scalar > 255 { return bad; }
+        next buf = replace(buf,i,cell.scalar as byte);
+    }
+    return Text { valid: true, data: buf[0..1024] };
+}
+
+fn word(v: types.VmValue) -> (result: bool) {
+    return v.kind == 3 && !v.signed && v.bits == 64;
+}
+
+record Launch { valid: bool, request: proc.ProcessRequest }
+fn decode(p: types.ValuePool, v: types.VmValue) -> (result: Launch) {
+    let zero: proc.ProcessResourceEnvelope = proc.ProcessResourceEnvelope {
+        memory_high_bytes: 0, memory_max_bytes: 0, swap_max_bytes: 0, has_swap_max: false, process_max: 0 };
+    let empty: proc.ProcessRequest = proc.ProcessRequest { program: [], argv: [], argv_count: 0,
+        current_dir: [], environment: [], environment_count: 0, resources: zero, stdin: [],
+        stdin_chunks: [], stdin_chunk_count: 0, stdout_limit: 0, stderr_limit: 0, deadline_ms: 0 };
+    let bad: Launch = Launch { valid: false, request: empty };
+    if v.kind != 5 || v.aux != 3 || v.pool_len != 13 || !range_ok(p,v) { return bad; }
+    let i: u64 = v.pool_offset;
+    let program: Text = text(p,p.items[i]);
+    let cwd: Text = text(p,p.items[i+3]);
+    let input: Text = text(p,p.items[i+7]);
+    let argv: types.VmValue = p.items[i+1];
+    let resources: types.VmValue = p.items[i+6];
+    let env: types.VmValue = p.items[i+4];
+    let chunks: types.VmValue = p.items[i+8];
+    if !program.valid || program.data.len == 0 || !cwd.valid || !input.valid
+        || !range_ok(p,argv) || argv.kind != 7 || argv.aux != 7 || argv.pool_len > 256 || argv.pool_len > argv.aux2
+        || !word(p.items[i+2]) || argv.pool_len != p.items[i+2].scalar
+        || env.kind != 7 || env.aux != 5 || env.pool_len != 0 || !word(p.items[i+5]) || p.items[i+5].scalar != 0
+        || chunks.kind != 7 || chunks.aux != 7 || chunks.pool_len != 0 || !word(p.items[i+9]) || p.items[i+9].scalar != 0
+        || !word(p.items[i+10]) || !word(p.items[i+11]) || !word(p.items[i+12])
+        || p.items[i+10].scalar > 1024 || p.items[i+11].scalar > 1024 || p.items[i+12].scalar == 0
+        || resources.kind != 5 || resources.aux != 2 || resources.pool_len != 5 || !range_ok(p,resources) { return bad; }
+    let j: u64 = resources.pool_offset;
+    if !word(p.items[j]) || !word(p.items[j+1]) || !word(p.items[j+2]) || p.items[j+3].kind != 1 || !word(p.items[j+4]) { return bad; }
+    let limits: proc.ProcessResourceEnvelope = proc.ProcessResourceEnvelope {
+        memory_high_bytes: p.items[j].scalar, memory_max_bytes: p.items[j+1].scalar,
+        swap_max_bytes: p.items[j+2].scalar, has_swap_max: p.items[j+3].scalar == 1, process_max: p.items[j+4].scalar };
+    let req: proc.ProcessRequest = proc.ProcessRequest { ..empty, program: program.data, current_dir: cwd.data,
+        resources: limits, stdin: input.data, stdout_limit: p.items[i+10].scalar, stderr_limit: p.items[i+11].scalar,
+        deadline_ms: p.items[i+12].scalar, argv_count: argv.pool_len };
+    let blank: [byte; up_to 1024] = [];
+    iterate k up_to 256 carrying values: [[byte; up_to 1024];256] = [blank;256] {
+        if k >= argv.pool_len { return Launch { valid: true, request: proc.ProcessRequest { ..req, argv: values[0..k] } }; }
+        let item: Text = text(p,p.items[argv.pool_offset+k]);
+        if !item.valid { return bad; }
+        next values = replace(values,k,item.data);
+    }
+    return Launch { valid: true, request: proc.ProcessRequest { ..req, argv: values[0..256] } };
+}
+
+fn pack(p: types.ValuePool, schema: u64, fields: [types.VmValue; up_to 36]) -> (result: args.Span) {
+    let bad: args.Span = args.Span { ok: false, pool: p, value: types.unit_value() };
+    if p.len > 4096 - fields.len { return bad; }
+    iterate i up_to 36 carrying a: args.Span = args.Span { ..bad, ok: true, value: types.record_value(schema,p.len,fields.len,0) } {
+        if i >= fields.len { return a; }
+        let item: types.PoolAllocResult = types.pool_push(a.pool,fields[i]);
+        next a = args.Span { ..a, pool: item.pool, value: types.VmValue { ..a.value, cells: a.value.cells + fields[i].cells } };
+    }
+    return a;
+}
+
+fn status(s: proc.ProcessStatus) -> (result: u64) {
+    return match s { Running => 0, Exited => 1, Cancelled => 2, TimedOut => 3,
+        ResourceExhausted => 4, OutputExhausted => 5, Unsupported => 6, Unknown => 7 };
+}
+
+fn observation(p: types.ValuePool, r: proc.ProcessObservation) -> (result: args.Span) {
+    let out: args.Span = args.bytes(p,r.stdout,1024);
+    if !out.ok { return out; }
+    let err: args.Span = args.bytes(out.pool,r.stderr,1024);
+    if !err.ok { return err; }
+    return pack(err.pool,6,[
+        types.finite_value(1,status(r.status),0,0,0),
+        types.int_value(64,true,r.exit_code as u64),
+        types.bool_value(r.has_exit_code),
+        types.bool_value(r.success),
+        out.value,
+        err.value,
+        types.bool_value(r.stdout_truncated),
+        types.bool_value(r.stderr_truncated),
+        types.bool_value(r.output_exhausted),
+        types.bool_value(r.deadline_exceeded),
+        types.bool_value(r.cancellation_requested),
+        types.bool_value(r.cancellation_complete),
+        types.int_value(64,false,r.memory_high_events),
+        types.bool_value(r.has_memory_high_events),
+        types.int_value(64,false,r.memory_max_events),
+        types.bool_value(r.has_memory_max_events),
+        types.int_value(64,false,r.oom_events),
+        types.bool_value(r.has_oom_events),
+        types.int_value(64,false,r.oom_kill_events),
+        types.bool_value(r.has_oom_kill_events),
+        types.int_value(64,false,r.process_limit_events),
+        types.bool_value(r.has_process_limit_events),
+        types.int_value(64,false,r.memory_peak_bytes),
+        types.bool_value(r.has_memory_peak_bytes),
+        types.int_value(64,false,r.swap_peak_bytes),
+        types.bool_value(r.has_swap_peak_bytes),
+        types.int_value(64,false,r.process_peak),
+        types.bool_value(r.has_process_peak),
+        types.bool_value(r.containment_supported),
+        types.bool_value(r.tree_empty),
+        types.bool_value(r.has_tree_empty),
+        types.bool_value(r.launcher_reaped),
+        types.bool_value(r.cleanup_complete),
+        types.bool_value(r.has_cleanup_result),
+        types.bool_value(r.observation_complete),
+        types.int_value(64,false,r.duration_ms)
+    ]);
+}
+
+fn completed(p: types.ValuePool, r: proc.ProcessResult) -> (result: args.Span) {
+    let out: args.Span = args.bytes(p,r.stdout,1024);
+    if !out.ok { return out; }
+    let err: args.Span = args.bytes(out.pool,r.stderr,1024);
+    if !err.ok { return err; }
+    return pack(err.pool,7,[
+        types.int_value(64,true,r.exit_code as u64),
+        types.bool_value(r.has_exit_code),
+        types.bool_value(r.success),
+        types.bool_value(r.timed_out),
+        out.value,
+        err.value,
+        types.bool_value(r.stdout_truncated),
+        types.bool_value(r.stderr_truncated),
+        types.int_value(64,false,r.duration_ms)
+    ]);
+}
