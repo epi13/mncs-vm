@@ -211,3 +211,41 @@ and a sleep grant. Fedora returned [0,12,12,2] with four Running
 handles before any cancellation and four confirmed cleanup results on
 reap. The fixture deliberately requires all four starts to succeed.
 This checks reservations, not the volume produced by sleep.
+
+### Opt-in Fedora process stream provider
+
+Use mncs.vm.process_stream.v1.run with a ProcessRequest naming a trusted
+single-target binding from mncs-compiler/tools/process_runtime. Grant that
+binding and the same fresh, private directory as both fs_root and current_dir.
+Only use this with a trusted supervisor, executable, environment and arguments.
+The target shares the adapter's user and directory. This is not a sandbox.
+Reserve room for the adapter and the target in the process envelope.
+
+The request limits govern the adapter pipes. Reserve at least four stdout
+bytes for its receipt. The target has a separate fixed 4096-byte retained
+prefix per stream. The provider drains both concurrently. The MNCS caller
+reads 64-byte pages after confirmed cleanup. Each invocation needs a fresh
+directory. The general std.process ABI and HostCalls 32–36 are unchanged.
+
+The owner requires a contained Running handle before creating go (byte 1).
+The adapter must exit successfully with a four-byte receipt consisting of
+version 1, signal flag, target exit code or signal number, and truncation
+bits (stdout 1, stderr 2). Check error first, then signalled, code and
+both truncation flags. A target exit of 127 differs from failure to exec.
+
+| Error | Meaning |
+|---|---|
+| 0 | Valid target receipt |
+| 1 | Nonempty workspace |
+| 2 | No handle |
+| 3 | Readiness refused |
+| 4 | Adapter, status or cleanup failure |
+| 5–6 | Workspace shape or stream identity mismatch |
+| 7 | Invalid receipt, size or flags |
+| 8 | Incomplete page read |
+| 9 | Insufficient receipt budget |
+
+Run the compiler's tools/process_runtime/check.py with this checkout
+and the language library as arguments. The live fixture uses the research
+bytecode host with real user-bus effects. Coverage includes binary cat,
+signal termination, exec failure, target exit 127 and simultaneous overflow.

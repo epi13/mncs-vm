@@ -1,0 +1,89 @@
+mncs 0.19;
+module mncs.vm.process_stream.v1;
+use mncs.std.process.v1 as proc;
+use mncs.vm.process_session.v1 as life;
+
+record Capture {
+    error: u64, signalled: bool, code: byte,
+    stdout_truncated: bool, stderr_truncated: bool,
+    stdout: [byte; up_to 4096], stderr: [byte; up_to 4096]
+}
+
+fn failure(code: u64) -> (result: Capture) {
+    return Capture { error: code, signalled: false, code: 0,
+        stdout_truncated: false, stderr_truncated: false, stdout: [], stderr: [] };
+}
+
+fn read_stream(idx: u64, n: u64) -> (result: [byte; up_to 4096])
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+{
+    if n > 4096 { return []; }
+    iterate i up_to 64 carrying buf: [byte;4096] = [0;4096] {
+        let pos: u64 = i * 64;
+        if pos >= n { return buf[0..n]; }
+        let size: u64 = select(n-pos < 64,n-pos,64);
+        let page: [byte; up_to 64] = fs_read_bytes_at(idx,pos,size);
+        if page.len != size { return []; }
+        next buf = copy_span(buf,pos,page,0,size);
+    }
+    return buf[0..n];
+}
+
+// Grant only a trusted binding. The new private cwd must be identical to fs_root.
+// No successful adapter status alone implies a successful target.
+fn run(req: proc.ProcessRequest) -> (result: Capture)
+    capability process_capability
+    capability fs_root
+    effect process_run authorized_by process_capability
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    if fs_list_count() != 0 { return failure(1); }
+    if req.stdout_limit < 4 { return failure(9); }
+    let s: proc.ProcessStartResult = proc.start(req);
+    if !s.has_handle { return failure(2); }
+    let running: bool = match s.observation.status { Running => true, Exited => false, Cancelled => false, TimedOut => false, ResourceExhausted => false, OutputExhausted => false, Unsupported => false, Unknown => false };
+    if !running || !s.observation.containment_supported {
+        let _cancel: proc.ProcessObservation = proc.cancel(s.handle);
+        let _done: proc.ProcessObservation = proc.reap(s.handle);
+        return failure(3);
+    }
+    let name: [byte; up_to 64] = [103,111];
+    let signal: [byte; up_to 64] = [1];
+    let gate: u64 = fs_create_file(name,signal);
+    let done: proc.ProcessObservation = proc.reap(s.handle);
+    let cleaned: bool = done.launcher_reaped && done.has_cleanup_result && done.cleanup_complete;
+    if !done.success || !life.definitive(done.status,cleaned,done.has_exit_code,done.exit_code,done.success)
+        || done.stdout.len != 4 || done.stdout_truncated || done.stderr_truncated { return failure(4); }
+    if gate != 0 || fs_list_count() != 3 { return failure(5); }
+    // Resolve names again after enumeration. Creation indices can move.
+    iterate j up_to 3 carrying indices: [u64;2] = [3,3] {
+        let entry: [byte; up_to 64] = fs_entry_name_at(j);
+        next indices = [select(entry == [111,117,116],j,indices[0]),select(entry == [101,114,114],j,indices[1])];
+    }
+    let out: u64 = indices[0];
+    let err: u64 = indices[1];
+    if out >= 3 || err >= 3 || fs_entry_kind_at(out) != 0 || fs_entry_kind_at(err) != 0 { return failure(6); }
+    let a: u64 = fs_entry_size_at(out);
+    let b: u64 = fs_entry_size_at(err);
+    let receipt: [byte; up_to 1024] = done.stdout;
+    if a > 4096 || b > 4096 { return failure(7); }
+    let x: [byte; up_to 4096] = read_stream(out,a);
+    let y: [byte; up_to 4096] = read_stream(err,b);
+    if x.len != a || y.len != b { return failure(8); }
+    return decode(receipt,x,y);
+}
+
+fn decode(receipt: [byte; up_to 1024], x: [byte; up_to 4096], y: [byte; up_to 4096]) -> (result: Capture) {
+    if receipt.len != 4 { return failure(7); }
+    if receipt[0] != 1 || receipt[1] > 1 || receipt[3] > 3
+        || (receipt[1] == 1 && (receipt[2] == 0 || receipt[2] > 64)) { return failure(7); }
+    let tx: bool = receipt[3] == 1 || receipt[3] == 3;
+    let ty: bool = receipt[3] >= 2;
+    if (tx && x.len != 4096) || (ty && y.len != 4096) { return failure(7); }
+    return Capture { error: 0, signalled: receipt[1] == 1, code: receipt[2],
+        stdout_truncated: tx, stderr_truncated: ty, stdout: x, stderr: y };
+}

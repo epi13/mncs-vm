@@ -1,0 +1,23 @@
+mncs 0.19;
+module mncs.vm.tests.process_stream;
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.vm.process_stream.v1 as stream;
+
+test malformed_receipts() -> (result: TestResult) {
+    return from_assertion(equals_bool(true,stream.decode([],[],[]).error == 7
+        && stream.decode([2,0,0,0],[],[]).error == 7
+        && stream.decode([1,1,0,0],[],[]).error == 7
+        && stream.decode([1,0,0,4],[],[]).error == 7
+        && stream.decode([1,0,0,1],[1],[]).error == 7
+        && stream.decode([1,0,0,2],[],[2]).error == 7,20930));
+}
+
+test stream_flags_and_status() -> (result: TestResult) {
+    let a: stream.Capture = stream.decode([1,0,127,1],[65;4096],[0,255]);
+    let b: stream.Capture = stream.decode([1,1,15,2],[],[66;4096]);
+    return from_assertion(equals_bool(true,a.error == 0 && !a.signalled && a.code == 127
+        && a.stdout_truncated && !a.stderr_truncated && a.stderr == [0,255]
+        && b.error == 0 && b.signalled && b.code == 15
+        && !b.stdout_truncated && b.stderr_truncated,20931));
+}

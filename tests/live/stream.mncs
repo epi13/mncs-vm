@@ -1,0 +1,22 @@
+mncs 0.19;
+module mncs.vm.live.stream;
+use mncs.std.process.v1 as proc;
+use mncs.vm.process_stream.v1 as stream;
+
+fn exercise(program: [byte; up_to 1024], cwd: [byte; up_to 1024], input: [byte; up_to 4096])
+    -> (result: stream.Capture)
+    capability process_capability
+    capability fs_root
+    effect process_run authorized_by process_capability
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    return stream.run(proc.ProcessRequest {
+        program: program, argv: [], argv_count: 0,
+        current_dir: cwd, environment: [], environment_count: 0,
+        resources: proc.ProcessResourceEnvelope { memory_high_bytes: 0, memory_max_bytes: 0,
+            swap_max_bytes: 0, has_swap_max: false, process_max: 0 },
+        stdin: input, stdin_chunks: [], stdin_chunk_count: 0,
+        stdout_limit: 4, stderr_limit: 1024, deadline_ms: 10000 });
+}
