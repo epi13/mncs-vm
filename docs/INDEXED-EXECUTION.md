@@ -261,11 +261,11 @@ original non-live run(req) adapter still uses the four-byte receipt.
 
 mncs.vm.stream_host.v1.run uses the process host's normal sealed image
 admission, opcode 31 authorization, frame validation, argument decoder
-and result packing. It admits one process_run (slot 32) per workspace.
+and result packing. It admits one launch per workspace, via slot 32 or 33.
 The operator pins the binding path and private cwd. The outer process and
 filesystem grants belong to the provider. The guest receives no filesystem
 authority and is charged one process effect. The provider separately records
-its bounded transport operations. Slots 33 through 36 remain on process_host.
+its bounded transport operations. Slots 33 through 36 share process_host ownership and cleanup reserves.
 
 Use the binary entry in tests/live/children.mncs (payload
 edde441e1d36f87750856156fd38e7fe6b8d2be6576aac0bf995308ece94efda)
@@ -277,3 +277,26 @@ Deny slot 32 and expect [3,1] without any external effects.
 The 4096-byte provider prefixes remain outside the standard 1024-byte
 ProcessResult views. Signal termination has no target exit code.
 An incomplete adapter receipt is a provider failure.
+
+### Live lifecycle qualification
+
+Compile std/process.mncs followed by tests/live/window.mncs with the
+direct source compiler. Use the mncs.vm.live.window entry points below.
+Pass each sealed image, its independent pin, the absolute MNCS_LIVE
+producer binding and a fresh private cwd to tests/live/bound.mncs
+function lifecycle. The provider grant and fs_root must match them.
+
+| Entry | Payload pin |
+|---|---|
+| collect | be4c508cb1c4ff615c72c22b1b219e154d11ef392d18b1560d4d37b6a26e8458 |
+| stop | bd8167515bbb209cbc4589ee887dd7fe64e82746d3db08295d39aae317e20825 |
+
+With observe allowed, collect returned [1,3,17,1,1024,1024,1,1].
+The fields report status, guest effects, exit code and presence, stream
+lengths, launcher reap and cleanup. Observe returns the available stable
+first prefix without waiting for output. Reap consumes and acknowledges
+all windows. Cancellation releases the child without requiring further
+output. The stop fixture must report cancelled (2), four guest effects,
+no exit code and both cleanup fields. Prefix sizes can vary with scheduling.
+Denying observe on collect returned [3,4] with cancellation and reap in the
+outer trace. Use process_host for multiple children without live bindings.

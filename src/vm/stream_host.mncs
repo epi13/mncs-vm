@@ -10,7 +10,7 @@ use mncs.vm.authority.v1 as cap;
 use mncs.vm.loader.v1 as loader;
 use mncs.std.process.v1 as proc;
 
-// The private provider workspace is owned by one process_run. Only the
+// The private provider workspace is owned by one launch. Only the
 // standard ABI prefix enters the guest. Never retry a failed invocation.
 fn dispatch(p: bc.VmProgram, o: host.Owner, inst: bc.InstrDef, binding: host.Binding,
             program: [byte; up_to 1024], cwd: [byte; up_to 1024]) -> (result: host.Owner)
@@ -23,10 +23,21 @@ fn dispatch(p: bc.VmProgram, o: host.Owner, inst: bc.InstrDef, binding: host.Bin
 {
     let paid: host.Owner = host.authorize(p,o,inst,binding);
     if paid.vm.halted { return paid; }
-    if inst.aux2 != 32 || o.vm.effects.count != 0 { return host.refuse(paid,inst,false); }
+    if inst.aux2 >= 34 { return lifecycle(paid,inst,host.argument(p,paid.vm,inst)); }
+    if o.vm.effects.count != 0 { return host.refuse(paid,inst,false); }
     let launch: values.Launch = values.decode(o.vm.pool,host.argument(p,o.vm,inst));
     let req: proc.ProcessRequest = launch.request;
     if !launch.valid || req.program != program || req.current_dir != cwd { return host.refuse(paid,inst,true); }
+    if inst.aux2 == 33 {
+        if fs_list_count() != 0 { return host.refuse(paid,inst,true); }
+        let started: host.Owner = host.begin(paid,inst,binding,req,true);
+        if started.vm.halted { return started; }
+        let name: [byte; up_to 64] = [103,111];
+        let signal: [byte; up_to 64] = [1];
+        let gate: u64 = fs_create_file(name,signal);
+        if gate != 0 { return host.halt(started,types.outcome_provider_failure(8,63)); }
+        return started;
+    }
     let r: stream.Capture = stream.transact(proc.ProcessRequest { ..req, stdout_limit: 4, stderr_limit: 0 },true);
     if r.error != 0 { return host.refuse(paid,inst,true); }
     let a: u64 = select(r.stdout.len > req.stdout_limit,req.stdout_limit,r.stdout.len);
@@ -54,11 +65,11 @@ fn run(image: [byte; up_to 4096], binding: host.Binding, caps: cap.CapabilityEnv
     let p: bc.VmProgram = dec.program;
     let init: engine.VmState = host.initialize(dec,binding,caps,program,arg,cwd,deadline,limits);
     iterate i up_to 1024 carrying o: host.Owner = host.own(init) {
-        if o.vm.halted || o.vm.frame_depth == 0 { return o.vm; }
+        if o.vm.halted || o.vm.frame_depth == 0 { return host.cleanup(o); }
         next o = advance(p,o,binding,program,cwd);
     }
-    if o.vm.halted { return o.vm; }
-    return engine.halt_with(o.vm,types.outcome_budget_exhausted(0));
+    if o.vm.halted { return host.cleanup(o); }
+    return host.cleanup(host.halt(o,types.outcome_budget_exhausted(0)));
 }
 
 fn advance(p: bc.VmProgram, o: host.Owner, binding: host.Binding, program: [byte; up_to 1024], cwd: [byte; up_to 1024]) -> (result: host.Owner)
@@ -77,4 +88,72 @@ fn advance(p: bc.VmProgram, o: host.Owner, binding: host.Binding, program: [byte
         if inst.opcode == 32 { return host.halt(o,types.outcome_unsupported(32)); }
     }
     return host.Owner { ..o, vm: engine.step_once(p,o.vm) };
+}
+
+// Do not expose adapter stdout (the private receipt) as target output.
+fn project(o: host.Owner, c: host.Child, inst: bc.InstrDef, obs: proc.ProcessObservation,
+           data: stream.Capture, complete: bool) -> (result: host.Owner) {
+    if data.error != 0 { return host.refuse(host.save(o,0,c),inst,true); }
+    let a: u64 = select(data.stdout.len > c.stdout.limit,c.stdout.limit,data.stdout.len);
+    let b: u64 = select(data.stderr.len > c.stderr.limit,c.stderr.limit,data.stderr.len);
+    let prior_out: bool = data.stdout_truncated || data.stdout.len > a;
+    let prior_err: bool = data.stderr_truncated || data.stderr.len > b;
+    let visible: proc.ProcessObservation = proc.ProcessObservation { ..obs,
+        stdout: data.stdout[0..a], stderr: data.stderr[0..b],
+        stdout_truncated: prior_out, stderr_truncated: prior_err,
+        exit_code: select(complete && !data.signalled,data.code as i64,0),
+        has_exit_code: complete && !data.signalled, success: complete && !data.signalled && data.code == 0 };
+    return host.report(o,0,c,inst,visible);
+}
+
+fn lifecycle(o: host.Owner, inst: bc.InstrDef, token: types.VmValue) -> (result: host.Owner)
+    capability process_capability
+    capability fs_root
+    effect process_run authorized_by process_capability
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let c: host.Child = o.children[0];
+    if token.kind != 9 || token.scalar == 0 || !c.active || token.scalar != c.generation {
+        return host.refuse(o,inst,true);
+    }
+    if inst.aux2 == 34 {
+        let seen: proc.ProcessObservation = proc.observe(c.handle);
+        let prefix: stream.Capture = available();
+        return project(o,c,inst,seen,prefix,false);
+    }
+    if inst.aux2 == 35 {
+        let stopped: proc.ProcessObservation = proc.cancel(c.handle);
+        let prefix: stream.Capture = available();
+        return project(o,host.Child { ..c, cancelled: true },inst,stopped,prefix,false);
+    }
+    if c.cancelled {
+        let stopped: proc.ProcessObservation = proc.reap(c.handle);
+        let closed: host.Child = host.Child { ..c, active: false };
+        if !stopped.launcher_reaped || !stopped.has_cleanup_result || !stopped.cleanup_complete {
+            return host.refuse(host.save(o,0,closed),inst,true);
+        }
+        return project(o,closed,inst,stopped,available(),false);
+    }
+    let prefix: stream.Capture = stream.before_reap(true,c.handle);
+    if prefix.error != 0 {
+        let _stop: proc.ProcessObservation = proc.cancel(c.handle);
+        let _closed: proc.ProcessObservation = proc.reap(c.handle);
+        return host.refuse(host.save(o,0,host.Child { ..c, active: false }),inst,true);
+    }
+    let done: proc.ProcessObservation = proc.reap(c.handle);
+    let data: stream.Capture = stream.finish(done,prefix,0,true);
+    return project(o,host.Child { ..c, active: false },inst,done,data,true);
+}
+
+// The first barrier remains stable until reap. Observation does not wait
+// for a slow target, and cancellation never waits for a new barrier.
+fn available() -> (result: stream.Capture)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+{
+    if fs_list_count() == 4 { return stream.snapshot(4); }
+    return stream.failure(0);
 }

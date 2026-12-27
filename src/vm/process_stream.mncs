@@ -72,6 +72,14 @@ fn transact(req: proc.ProcessRequest, live: bool) -> (result: Capture)
         return prefix;
     }
     let done: proc.ProcessObservation = proc.reap(s.handle);
+    return finish(done,prefix,gate,live);
+}
+
+fn finish(done: proc.ProcessObservation, prefix: Capture, gate: u64, live: bool) -> (result: Capture)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+{
     let cleaned: bool = done.launcher_reaped && done.has_cleanup_result && done.cleanup_complete;
     if !done.success || !life.definitive(done.status,cleaned,done.has_exit_code,done.exit_code,done.success)
         || done.stdout.len != 4 || done.stdout_truncated || done.stderr_truncated { return failure(4); }

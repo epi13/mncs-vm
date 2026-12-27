@@ -21,3 +21,13 @@ test stream_flags_and_status() -> (result: TestResult) {
         && b.error == 0 && b.signalled && b.code == 15
         && !b.stdout_truncated && b.stderr_truncated,20931));
 }
+
+test both_prefixes_are_immutable() -> (result: TestResult) {
+    let base: stream.Capture = stream.Capture { ..stream.failure(0), stdout: [0,255], stderr: [9] };
+    let more: stream.Capture = stream.Capture { ..base, stdout: [0,255,1], stderr: [9,10] };
+    let wrong: stream.Capture = stream.Capture { ..more, stderr: [0,10] };
+    let short: stream.Capture = stream.Capture { ..more, stdout: [0] };
+    return from_assertion(equals_bool(true,stream.extends_prefix(base,more)
+        && stream.extends_prefix(base,base) && !stream.extends_prefix(base,wrong)
+        && !stream.extends_prefix(base,short),20932));
+}

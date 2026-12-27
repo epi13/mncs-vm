@@ -97,22 +97,7 @@ fn invoke(o: Owner, inst: bc.InstrDef, arg: types.VmValue, binding: Binding) -> 
             let r: proc.ProcessResult = proc.run(launch.request);
             return commit(o,inst,values.completed(pool,r));
         }
-        if !binding.allowed[3] || !binding.allowed[4] { return refuse(o,inst,false); }
-        let slot: u64 = find(o.children,0);
-        if slot == 4 { return refuse(o,inst,true); }
-        if o.vm.envelope.effects_limit - o.vm.usage.effects < reserve(o.children) + 2 { return halt(o,types.outcome_budget_exhausted(3)); }
-        let stdout: values.Capture = values.capture(pool.len,launch.request.stdout_limit);
-        let stderr: values.Capture = values.capture(pool.len + stdout.limit,launch.request.stderr_limit);
-        let end: u64 = stderr.base + stderr.limit;
-        if end + 39 > types.pool_capacity() { return halt(o,types.outcome_budget_exhausted(2)); }
-        let reserved: types.ValuePool = types.ValuePool { ..pool, len: end };
-        let start: proc.ProcessStartResult = proc.start(launch.request);
-        let child: Child = Child { terminal: false, stdout: stdout, stderr: stderr, active: start.has_handle, handle: start.handle, generation: o.generation + 1, cancelled: false };
-        let owned: Owner = save(Owner { ..o, generation: child.generation },slot,observed(child,start.observation));
-        let token: types.VmValue = types.VmValue { ..types.unit_value(), kind: 9, scalar: owned.generation };
-        let obs: args.Span = values.observation(reserved,start.observation,stdout,stderr);
-        if !obs.ok { return refuse(owned,inst,true); }
-        return commit(owned,inst,values.pack(obs.pool,5,[token,types.bool_value(start.has_handle),obs.value]));
+        return begin(o,inst,binding,launch.request,false);
     }
     if arg.kind != 9 || arg.scalar == 0 { return refuse(o,inst,true); }
     let index: u64 = find(o.children,arg.scalar);
@@ -277,4 +262,33 @@ fn run(image: [byte; up_to 4096], binding: Binding, caps: cap.CapabilityEnv,
     }
     if o.vm.halted { return cleanup(o); }
     return cleanup(halt(o,types.outcome_budget_exhausted(0)));
+}
+
+
+// Reserve the guest's limits independently of the adapter receipt.
+fn begin(o: Owner, inst: bc.InstrDef, binding: Binding, request: proc.ProcessRequest, bound: bool) -> (result: Owner)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let pool: types.ValuePool = o.vm.pool;
+    if !binding.allowed[3] || !binding.allowed[4] { return refuse(o,inst,false); }
+    let slot: u64 = find(o.children,0);
+    if slot == 4 { return refuse(o,inst,true); }
+    if o.vm.envelope.effects_limit - o.vm.usage.effects < reserve(o.children) + 2 { return halt(o,types.outcome_budget_exhausted(3)); }
+    let stdout: values.Capture = values.capture(pool.len,request.stdout_limit);
+    let stderr: values.Capture = values.capture(pool.len + stdout.limit,request.stderr_limit);
+    let end: u64 = stderr.base + stderr.limit;
+    if end + 39 > types.pool_capacity() { return halt(o,types.outcome_budget_exhausted(2)); }
+    let reserved: types.ValuePool = types.ValuePool { ..pool, len: end };
+    let start: proc.ProcessStartResult = proc.start(proc.ProcessRequest { ..request,
+        stdout_limit: select(bound,4,request.stdout_limit), stderr_limit: select(bound,0,request.stderr_limit) });
+    let child: Child = Child { terminal: false, stdout: stdout, stderr: stderr, active: start.has_handle, handle: start.handle, generation: o.generation + 1, cancelled: false };
+    let owned: Owner = save(Owner { ..o, generation: child.generation },slot,observed(child,start.observation));
+    if bound && (!start.has_handle || values.status(start.observation.status) != 0
+        || !start.observation.containment_supported || start.observation.stdout.len != 0
+        || start.observation.stderr.len != 0) { return refuse(owned,inst,true); }
+    let token: types.VmValue = types.VmValue { ..types.unit_value(), kind: 9, scalar: owned.generation };
+    let obs: args.Span = values.observation(reserved,start.observation,stdout,stderr);
+    if !obs.ok { return refuse(owned,inst,true); }
+    return commit(owned,inst,values.pack(obs.pool,5,[token,types.bool_value(start.has_handle),obs.value]));
 }
