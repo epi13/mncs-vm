@@ -249,3 +249,11 @@ Run the compiler's tools/process_runtime/check.py with this checkout
 and the language library as arguments. The live fixture uses the research
 bytecode host with real user-bus effects. Coverage includes binary cat,
 signal termination, exec failure, target exit 127 and simultaneous overflow.
+
+For the live variant compile the binding with -DMNCS_LIVE and call
+transact(req,true). The owner observes the process while awaiting ready,
+reads a stable prefix in 64-byte pages, then acknowledges it before reap.
+A missing barrier fails with error 10 and a changed prefix with 11.
+The live fixture uses this variant. The default run(req) stays compatible
+with the original adapter. The adapter pauses once, at its first nonempty
+read or EOF. Output beyond that prefix is collected after release.

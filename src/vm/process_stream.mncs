@@ -41,6 +41,17 @@ fn run(req: proc.ProcessRequest) -> (result: Capture)
     effect fs_read authorized_by fs_root
     effect fs_write authorized_by fs_root
 {
+    return transact(req,false);
+}
+
+fn transact(req: proc.ProcessRequest, live: bool) -> (result: Capture)
+    capability process_capability
+    capability fs_root
+    effect process_run authorized_by process_capability
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
     if fs_list_count() != 0 { return failure(1); }
     if req.stdout_limit < 4 { return failure(9); }
     let s: proc.ProcessStartResult = proc.start(req);
@@ -54,27 +65,89 @@ fn run(req: proc.ProcessRequest) -> (result: Capture)
     let name: [byte; up_to 64] = [103,111];
     let signal: [byte; up_to 64] = [1];
     let gate: u64 = fs_create_file(name,signal);
+    let prefix: Capture = before_reap(live,s.handle);
+    if prefix.error != 0 {
+        let _stop: proc.ProcessObservation = proc.cancel(s.handle);
+        let _closed: proc.ProcessObservation = proc.reap(s.handle);
+        return prefix;
+    }
     let done: proc.ProcessObservation = proc.reap(s.handle);
     let cleaned: bool = done.launcher_reaped && done.has_cleanup_result && done.cleanup_complete;
     if !done.success || !life.definitive(done.status,cleaned,done.has_exit_code,done.exit_code,done.success)
         || done.stdout.len != 4 || done.stdout_truncated || done.stderr_truncated { return failure(4); }
-    if gate != 0 || fs_list_count() != 3 { return failure(5); }
+    if gate != 0 { return failure(5); }
+    let final: Capture = snapshot(select(live,5,3));
+    if final.error != 0 { return final; }
+    if prefix.stdout.len > final.stdout.len || prefix.stderr.len > final.stderr.len { return failure(11); }
+    if final.stdout[0..prefix.stdout.len] != prefix.stdout || final.stderr[0..prefix.stderr.len] != prefix.stderr {
+        return failure(11);
+    }
+    return decode(done.stdout,final.stdout,final.stderr);
+}
+
+fn before_reap(live: bool, handle: proc.ProcessHandle) -> (result: Capture)
+    capability process_capability
+    effect process_run authorized_by process_capability
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    if !live { return failure(0); }
+    iterate i up_to 128 carrying count: u64 = 0 {
+        if count >= 4 { return acknowledge(); }
+        let seen: proc.ProcessObservation = proc.observe(handle);
+        if seen.launcher_reaped { return failure(10); }
+        next count = fs_list_count();
+    }
+    if count == 4 { return acknowledge(); }
+    return failure(10);
+}
+
+fn acknowledge() -> (result: Capture)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let prefix: Capture = snapshot(4);
+    if prefix.error != 0 { return prefix; }
+    let name: [byte; up_to 64] = [97,99,107];
+    let signal: [byte; up_to 64] = [1];
+    let _ack: u64 = fs_create_file(name,signal);
+    return prefix;
+}
+
+fn snapshot(count: u64) -> (result: Capture)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+{
+    if fs_list_count() != count { return failure(5); }
     // Resolve names again after enumeration. Creation indices can move.
-    iterate j up_to 3 carrying indices: [u64;2] = [3,3] {
+    iterate j up_to 5 carrying indices: [u64;2] = [5,5] {
+        if j >= count { return read_pair(indices,count); }
         let entry: [byte; up_to 64] = fs_entry_name_at(j);
         next indices = [select(entry == [111,117,116],j,indices[0]),select(entry == [101,114,114],j,indices[1])];
     }
+    return read_pair(indices,count);
+}
+
+fn read_pair(indices: [u64;2], count: u64) -> (result: Capture)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+{
     let out: u64 = indices[0];
     let err: u64 = indices[1];
-    if out >= 3 || err >= 3 || fs_entry_kind_at(out) != 0 || fs_entry_kind_at(err) != 0 { return failure(6); }
+    if out >= count || err >= count || fs_entry_kind_at(out) != 0 || fs_entry_kind_at(err) != 0 { return failure(6); }
     let a: u64 = fs_entry_size_at(out);
     let b: u64 = fs_entry_size_at(err);
-    let receipt: [byte; up_to 1024] = done.stdout;
     if a > 4096 || b > 4096 { return failure(7); }
     let x: [byte; up_to 4096] = read_stream(out,a);
     let y: [byte; up_to 4096] = read_stream(err,b);
     if x.len != a || y.len != b { return failure(8); }
-    return decode(receipt,x,y);
+    return Capture { ..failure(0), stdout: x, stderr: y };
 }
 
 fn decode(receipt: [byte; up_to 1024], x: [byte; up_to 4096], y: [byte; up_to 4096]) -> (result: Capture) {
