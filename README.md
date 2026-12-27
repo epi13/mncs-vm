@@ -1,6 +1,6 @@
 # mncs-vm
 
-Before Cargo builds, run `../mncs-compiler/tools/bootstrap_vm_oracle.sh` from this checkout. The VM uses a frozen Rust oracle in the sibling `mncs-language-stage0` directory. Keep `mncs-compiler` and `mncs-stdlib` alongside this repository. See the [compatibility notes](https://github.com/epi13/mncs-compiler/blob/main/docs/STAGE0-COMPATIBILITY.md).
+Canonical machine-native virtual machine and execution runtime for MNCS bytecode, implemented natively in MNCS (`src/vm/*.mncs`) with zero maintained host-language source code. See [docs/BOOTSTRAP.md](docs/BOOTSTRAP.md) for the Gen-10 standalone native bootstrap path and [evidence/gen10-native-vm-convergence-20261226.json](evidence/gen10-native-vm-convergence-20261226.json) for measured convergence and runtime efficiency results.
 
 <!-- MNCS:generated:begin -->
 ## Project entry
@@ -8,11 +8,7 @@ Before Cargo builds, run `../mncs-compiler/tools/bootstrap_vm_oracle.sh` from th
 Canonical machine-native virtual machine and execution runtime for MNCS bytecode: deterministic core execution preserving explicit contracts, effects, capabilities, bounds, identity, and evidence.
 
 ```bash
-cargo test --offline
-```
-
-```bash
-python3 scripts/run_tests.py
+MNCS_COMPILER_CHECKOUT=../mncs-compiler MNCS_COMPILER_GENERATION=10 ../mncs-test/bin/mncs-test gen9 --dependency src/vm/policy.mncs tests/native/policy_tests.mncs
 ```
 
 Declared capabilities (declarations do not establish execution health):

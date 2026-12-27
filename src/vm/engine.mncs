@@ -1,0 +1,935 @@
+mncs 0.19;
+
+// Canonical MNCS-native VM execution engine.
+//
+// Single canonical execution semantics shared by unobserved execution and
+// live debugging (`mncs.vm.debug.v1`). Executes structurally verified
+// `VmProgram` bytecode with:
+// - dense-slot frames and call stack;
+// - flat ValuePool arena with deterministic cell accounting;
+// - exact instruction and terminator-edge step metering;
+// - bounded iteration counters with nested-region resets;
+// - fail-closed capability checks and provider dispatch;
+// - structured machine-readable outcomes.
+module mncs.vm.engine.v1;
+
+use mncs.vm.types.v1 as types;
+use mncs.vm.scalar.v1 as scalar;
+use mncs.vm.bytecode.v1 as bc;
+use mncs.vm.authority.v1 as cap;
+
+record VmFrame {
+    fn_index: u64,
+    block_index: u64,
+    ip: u64,
+    return_dst: u64,
+    seq: u64,
+    slots: [types.VmValue; 64],
+    slot_live: [bool; 64],
+    iter_counts: [u64; 32]
+}
+
+record VmState {
+    halted: bool,
+    outcome: types.VmOutcome,
+    returned: types.VmValue,
+    has_returned: bool,
+    frames: [VmFrame; 16],
+    frame_depth: u64,
+    next_frame_seq: u64,
+    pool: types.ValuePool,
+    usage: types.ResourceUsage,
+    envelope: types.ResourceEnvelope,
+    caps: cap.CapabilityEnv,
+    providers: cap.ProviderTable,
+    effects: cap.EffectLog
+}
+
+fn blank_frame() -> (result: VmFrame) {
+    let u: types.VmValue = types.unit_value();
+    return VmFrame {
+        fn_index: 0,
+        block_index: 0,
+        ip: 0,
+        return_dst: 0,
+        seq: 0,
+        slots: [u; 64],
+        slot_live: [false; 64],
+        iter_counts: [0; 32]
+    };
+}
+
+fn frame_write_slot(
+    frame: VmFrame,
+    usage: types.ResourceUsage,
+    env: types.ResourceEnvelope,
+    slot: u64,
+    val: types.VmValue
+) -> (result: FrameWriteResult) {
+    if slot >= 64 {
+        return FrameWriteResult {
+            frame: frame,
+            usage: usage,
+            ok: false,
+            outcome: types.outcome_trap(301)
+        };
+    }
+    let was_live: bool = frame.slot_live[slot];
+    let old_cells: u64 = select(was_live, frame.slots[slot].cells, 0);
+    let u1: types.ResourceUsage = types.release_cells(usage, old_cells);
+    let m: types.MeterResult = types.note_cells(u1, val.cells, env);
+    if !m.ok {
+        return FrameWriteResult {
+            frame: frame,
+            usage: m.usage,
+            ok: false,
+            outcome: m.outcome
+        };
+    }
+    let next_frame: VmFrame = VmFrame {
+        ..frame,
+        slots: replace(frame.slots, slot, val),
+        slot_live: replace(frame.slot_live, slot, true)
+    };
+    return FrameWriteResult {
+        frame: next_frame,
+        usage: m.usage,
+        ok: true,
+        outcome: types.outcome_completed()
+    };
+}
+
+record FrameWriteResult {
+    frame: VmFrame,
+    usage: types.ResourceUsage,
+    ok: bool,
+    outcome: types.VmOutcome
+}
+
+fn frame_release_all(frame: VmFrame, usage: types.ResourceUsage) -> (result: types.ResourceUsage) {
+    iterate s up_to 64 carrying u: types.ResourceUsage = usage {
+        let cells: u64 = select(frame.slot_live[s], frame.slots[s].cells, 0);
+        next u = types.release_cells(u, cells);
+    }
+    return u;
+}
+
+// Initialize a VM execution state for a verified program, entry function, and arguments.
+fn init_state(
+    prog: bc.VmProgram,
+    fn_index: u64,
+    args: [types.VmValue; up_to 16],
+    env: types.ResourceEnvelope,
+    caps: cap.CapabilityEnv,
+    providers: cap.ProviderTable
+) -> (result: VmState) {
+    let bf: VmFrame = blank_frame();
+    let empty_state: VmState = VmState {
+        halted: true,
+        outcome: types.outcome_invalid_request(1),
+        returned: types.unit_value(),
+        has_returned: false,
+        frames: [bf; 16],
+        frame_depth: 0,
+        next_frame_seq: 1,
+        pool: types.pool_init(),
+        usage: types.usage_init(),
+        envelope: env,
+        caps: caps,
+        providers: providers,
+        effects: cap.effect_log_empty()
+    };
+    if fn_index >= prog.function_count {
+        return empty_state;
+    }
+    let fdef: bc.FunctionDef = prog.functions[fn_index];
+    if args.len != fdef.param_count {
+        return VmState { ..empty_state, outcome: types.outcome_invalid_request(2) };
+    }
+    let m_call: types.MeterResult = types.enter_call(types.usage_init(), env);
+    if !m_call.ok {
+        return VmState { ..empty_state, usage: m_call.usage, outcome: m_call.outcome };
+    }
+    let entry_blk: bc.BlockDef = prog.blocks[fdef.entry_block];
+    let f0: VmFrame = VmFrame {
+        ..bf,
+        fn_index: fn_index,
+        block_index: fdef.entry_block,
+        ip: 0,
+        return_dst: 0,
+        seq: 0
+    };
+    let seeded: FrameWriteResult = bind_initial_args(f0, m_call.usage, env, entry_blk.param_slot_start, args);
+    if !seeded.ok {
+        return VmState { ..empty_state, usage: seeded.usage, outcome: seeded.outcome };
+    }
+    return VmState {
+        ..empty_state,
+        halted: false,
+        outcome: types.outcome_completed(),
+        frames: replace(empty_state.frames, 0, seeded.frame),
+        frame_depth: 1,
+        usage: seeded.usage
+    };
+}
+
+fn bind_initial_args(
+    frame: VmFrame,
+    usage: types.ResourceUsage,
+    env: types.ResourceEnvelope,
+    base_slot: u64,
+    args: [types.VmValue; up_to 16]
+) -> (result: FrameWriteResult) {
+    let init_r: FrameWriteResult = FrameWriteResult {
+        frame: frame, usage: usage, ok: true, outcome: types.outcome_completed()
+    };
+    iterate i over args carrying r: FrameWriteResult = init_r {
+        if !r.ok { return r; }
+        next r = frame_write_slot(r.frame, r.usage, env, base_slot +% i, args[i]);
+    }
+    return r;
+}
+
+// Push a slice of frame slots into ValuePool and return total cells & pool offset.
+record PoolBatchResult {
+    pool: types.ValuePool,
+    offset: u64,
+    total_cells: u64,
+    ok: bool
+}
+
+fn push_arg_slots_to_pool(
+    pool: types.ValuePool,
+    prog: bc.VmProgram,
+    frame: VmFrame,
+    arg_start: u64,
+    arg_count: u64
+) -> (result: PoolBatchResult) {
+    let start_off: u64 = pool.len;
+    let init_b: PoolBatchResult = PoolBatchResult {
+        pool: pool, offset: start_off, total_cells: 0, ok: true
+    };
+    iterate i up_to 64 carrying b: PoolBatchResult = init_b {
+        if i >= arg_count || !b.ok { return b; }
+        let slot: u64 = prog.arg_slots[arg_start +% i];
+        let v: types.VmValue = frame.slots[select(slot < 64, slot, 0)];
+        let pushed: types.PoolAllocResult = types.pool_push(b.pool, v);
+        next b = PoolBatchResult {
+            pool: pushed.pool,
+            offset: start_off,
+            total_cells: b.total_cells +% v.cells,
+            ok: pushed.ok && slot < 64
+        };
+    }
+    return b;
+}
+
+// Copy a range of elements from pool[src_off..src_off+len] into fresh pool entries.
+fn copy_pool_range(
+    pool: types.ValuePool,
+    src_off: u64,
+    count: u64
+) -> (result: PoolBatchResult) {
+    let start_off: u64 = pool.len;
+    let init_b: PoolBatchResult = PoolBatchResult {
+        pool: pool, offset: start_off, total_cells: 0, ok: true
+    };
+    iterate i up_to 64 carrying b: PoolBatchResult = init_b {
+        if i >= count || !b.ok { return b; }
+        let elem: types.VmValue = b.pool.items[src_off +% i];
+        let pushed: types.PoolAllocResult = types.pool_push(b.pool, elem);
+        next b = PoolBatchResult {
+            pool: pushed.pool,
+            offset: start_off,
+            total_cells: b.total_cells +% elem.cells,
+            ok: pushed.ok
+        };
+    }
+    return b;
+}
+
+// Copy sequence with one element replaced at `rep_idx`.
+fn replace_pool_elem(
+    pool: types.ValuePool,
+    src_off: u64,
+    count: u64,
+    rep_idx: u64,
+    new_elem: types.VmValue
+) -> (result: PoolBatchResult) {
+    let start_off: u64 = pool.len;
+    let init_b: PoolBatchResult = PoolBatchResult {
+        pool: pool, offset: start_off, total_cells: 0, ok: true
+    };
+    iterate i up_to 64 carrying b: PoolBatchResult = init_b {
+        if i >= count || !b.ok { return b; }
+        let orig: types.VmValue = b.pool.items[src_off +% i];
+        let elem: types.VmValue = select(i == rep_idx, new_elem, orig);
+        let pushed: types.PoolAllocResult = types.pool_push(b.pool, elem);
+        next b = PoolBatchResult {
+            pool: pushed.pool,
+            offset: start_off,
+            total_cells: b.total_cells +% elem.cells,
+            ok: pushed.ok
+        };
+    }
+    return b;
+}
+
+// SequenceCopy: build new sequence copying `copy_len` items from src[src_off..] into dst[dst_off..].
+fn copy_into_pool_seq(
+    pool: types.ValuePool,
+    dst_off_pool: u64,
+    dst_len: u64,
+    dst_write_at: u64,
+    src_off_pool: u64,
+    src_read_at: u64,
+    copy_len: u64
+) -> (result: PoolBatchResult) {
+    let start_off: u64 = pool.len;
+    let init_b: PoolBatchResult = PoolBatchResult {
+        pool: pool, offset: start_off, total_cells: 0, ok: true
+    };
+    iterate i up_to 64 carrying b: PoolBatchResult = init_b {
+        if i >= dst_len || !b.ok { return b; }
+        let in_copy: bool = i >= dst_write_at && i < dst_write_at +% copy_len;
+        let src_pos: u64 = select(in_copy, src_off_pool +% src_read_at +% (i -% dst_write_at), 0);
+        let elem: types.VmValue = select(in_copy, b.pool.items[src_pos], b.pool.items[dst_off_pool +% i]);
+        let pushed: types.PoolAllocResult = types.pool_push(b.pool, elem);
+        next b = PoolBatchResult {
+            pool: pushed.pool,
+            offset: start_off,
+            total_cells: b.total_cells +% elem.cells,
+            ok: pushed.ok
+        };
+    }
+    return b;
+}
+
+fn halt_with(st: VmState, outcome: types.VmOutcome) -> (result: VmState) {
+    return VmState { ..st, halted: true, outcome: outcome };
+}
+
+fn commit_slot_and_advance(
+    st: VmState,
+    top_idx: u64,
+    frame: VmFrame,
+    dst: u64,
+    val: types.VmValue,
+    next_pool: types.ValuePool
+) -> (result: VmState) {
+    let w: FrameWriteResult = frame_write_slot(frame, st.usage, st.envelope, dst, val);
+    if !w.ok {
+        return VmState { ..st, pool: next_pool, usage: w.usage, halted: true, outcome: w.outcome };
+    }
+    let f_adv: VmFrame = VmFrame { ..w.frame, ip: w.frame.ip +% 1 };
+    return VmState {
+        ..st,
+        frames: replace(st.frames, top_idx, f_adv),
+        pool: next_pool,
+        usage: w.usage
+    };
+}
+
+// Execute a single instruction at the current frame's ip.
+fn exec_instruction(prog: bc.VmProgram, st: VmState, top_idx: u64, frame: VmFrame, inst: bc.InstrDef) -> (result: VmState) {
+    let op: u64 = inst.opcode;
+
+    // 1: Constant (int/byte)
+    if op == 1 {
+        let v: types.VmValue = select(
+            inst.result_ty.kind == 2,
+            types.byte_value((inst.imm_u64 & 255) as byte),
+            types.int_value(inst.result_ty.bits, inst.result_ty.signed, inst.imm_u64)
+        );
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, v, st.pool);
+    }
+
+    // 2: ConstantBool
+    if op == 2 {
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, types.bool_value(inst.imm_bool), st.pool);
+    }
+
+    // 26: FloatConstant
+    if op == 26 {
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, types.float_value(inst.imm_f64), st.pool);
+    }
+
+    // 3: Integer
+    if op == 3 {
+        let r: scalar.ScalarResult = scalar.eval_int_op(
+            inst.op_code, inst.intent, inst.result_ty.bits, inst.result_ty.signed,
+            frame.slots[inst.src0], frame.slots[inst.src1]
+        );
+        if !r.ok { return halt_with(st, r.outcome); }
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, r.value, st.pool);
+    }
+
+    // 4: IntegerCompare
+    if op == 4 {
+        let lhs: types.VmValue = frame.slots[inst.src0];
+        let r: scalar.ScalarResult = scalar.eval_int_cmp(inst.op_code, lhs.bits, lhs.signed, lhs, frame.slots[inst.src1]);
+        if !r.ok { return halt_with(st, r.outcome); }
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, r.value, st.pool);
+    }
+
+    // 5: ByteCompare
+    if op == 5 {
+        let r: scalar.ScalarResult = scalar.eval_byte_cmp(inst.op_code, frame.slots[inst.src0], frame.slots[inst.src1]);
+        if !r.ok { return halt_with(st, r.outcome); }
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, r.value, st.pool);
+    }
+
+    // 6: ByteBitwise
+    if op == 6 {
+        let r: scalar.ScalarResult = scalar.eval_byte_bitwise(inst.op_code, frame.slots[inst.src0], frame.slots[inst.src1]);
+        if !r.ok { return halt_with(st, r.outcome); }
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, r.value, st.pool);
+    }
+
+    // 7: ByteShift
+    if op == 7 {
+        let r: scalar.ScalarResult = scalar.eval_byte_shift(inst.op_code, frame.slots[inst.src0], frame.slots[inst.src1]);
+        if !r.ok { return halt_with(st, r.outcome); }
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, r.value, st.pool);
+    }
+
+    // 8: BooleanOp
+    if op == 8 {
+        let r: scalar.ScalarResult = scalar.eval_bool_op(inst.op_code, frame.slots[inst.src0], frame.slots[inst.src1]);
+        if !r.ok { return halt_with(st, r.outcome); }
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, r.value, st.pool);
+    }
+
+    // 9: BooleanCompare
+    if op == 9 {
+        let r: scalar.ScalarResult = scalar.eval_bool_cmp(inst.op_code, frame.slots[inst.src0], frame.slots[inst.src1]);
+        if !r.ok { return halt_with(st, r.outcome); }
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, r.value, st.pool);
+    }
+
+    // 10: BooleanNot
+    if op == 10 {
+        let r: scalar.ScalarResult = scalar.eval_bool_not(frame.slots[inst.src0]);
+        if !r.ok { return halt_with(st, r.outcome); }
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, r.value, st.pool);
+    }
+
+    // 11: Convert
+    if op == 11 {
+        let r: scalar.ScalarResult = scalar.eval_convert(frame.slots[inst.src0], inst.result_ty);
+        if !r.ok { return halt_with(st, r.outcome); }
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, r.value, st.pool);
+    }
+
+    // 12: Select
+    if op == 12 {
+        let cond: types.VmValue = frame.slots[inst.src0];
+        if cond.kind != 1 { return halt_with(st, types.outcome_trap(302)); }
+        let chosen: types.VmValue = select(cond.scalar != 0, frame.slots[inst.src1], frame.slots[inst.src2]);
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, chosen, st.pool);
+    }
+
+    // 13: Call
+    if op == 13 {
+        return exec_call(prog, st, top_idx, frame, inst);
+    }
+
+    // 14: SequenceLength
+    if op == 14 {
+        let seq: types.VmValue = frame.slots[inst.src0];
+        if seq.kind != 7 && seq.kind != 8 { return halt_with(st, types.outcome_trap(303)); }
+        let v: types.VmValue = types.int_value(64, false, seq.pool_len);
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, v, st.pool);
+    }
+
+    // 15: SequenceProject
+    if op == 15 {
+        let seq: types.VmValue = frame.slots[inst.src0];
+        let idx_v: types.VmValue = frame.slots[inst.src1];
+        if (seq.kind != 7 && seq.kind != 8) || idx_v.kind != 3 {
+            return halt_with(st, types.outcome_trap(304));
+        }
+        if idx_v.scalar >= seq.pool_len {
+            return halt_with(st, types.outcome_program_failure(141));
+        }
+        let elem: types.VmValue = st.pool.items[seq.pool_offset +% idx_v.scalar];
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, elem, st.pool);
+    }
+
+    // 16: RecordConstruct
+    if op == 16 {
+        let b: PoolBatchResult = push_arg_slots_to_pool(st.pool, prog, frame, inst.arg_start, inst.arg_count);
+        if !b.ok { return halt_with(st, types.outcome_budget_exhausted(2)); }
+        let v: types.VmValue = types.record_value(inst.aux, b.offset, inst.arg_count, b.total_cells);
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, v, b.pool);
+    }
+
+    // 17: ViewConstruct (slice src[start..end], bounded by aux=max_len)
+    if op == 17 {
+        let seq: types.VmValue = frame.slots[inst.src0];
+        let start_v: types.VmValue = frame.slots[inst.src1];
+        let end_v: types.VmValue = frame.slots[inst.src2];
+        if (seq.kind != 7 && seq.kind != 8) || start_v.kind != 3 || end_v.kind != 3 {
+            return halt_with(st, types.outcome_trap(305));
+        }
+        if start_v.scalar > end_v.scalar || end_v.scalar > seq.pool_len {
+            return halt_with(st, types.outcome_program_failure(142));
+        }
+        let slice_len: u64 = end_v.scalar -% start_v.scalar;
+        if inst.aux > 0 && slice_len > inst.aux {
+            return halt_with(st, types.outcome_program_failure(143));
+        }
+        let b: PoolBatchResult = copy_pool_range(st.pool, seq.pool_offset +% start_v.scalar, slice_len);
+        if !b.ok { return halt_with(st, types.outcome_budget_exhausted(2)); }
+        let v: types.VmValue = types.view_value(seq.aux, inst.aux, b.offset, slice_len, b.total_cells);
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, v, b.pool);
+    }
+
+    // 18: RecordProject
+    if op == 18 {
+        let rec: types.VmValue = frame.slots[inst.src0];
+        if rec.kind != 5 || inst.aux >= rec.pool_len {
+            return halt_with(st, types.outcome_trap(306));
+        }
+        let fld: types.VmValue = st.pool.items[rec.pool_offset +% inst.aux];
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, fld, st.pool);
+    }
+
+    // 19: SequenceConstruct
+    if op == 19 {
+        let b: PoolBatchResult = push_arg_slots_to_pool(st.pool, prog, frame, inst.arg_start, inst.arg_count);
+        if !b.ok { return halt_with(st, types.outcome_budget_exhausted(2)); }
+        let v: types.VmValue = types.sequence_value(inst.aux, inst.aux2, b.offset, inst.arg_count, b.total_cells);
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, v, b.pool);
+    }
+
+    // 20: FiniteConstruct
+    if op == 20 {
+        let b: PoolBatchResult = push_arg_slots_to_pool(st.pool, prog, frame, inst.arg_start, inst.arg_count);
+        if !b.ok { return halt_with(st, types.outcome_budget_exhausted(2)); }
+        let v: types.VmValue = types.finite_value(inst.aux, inst.aux2, b.offset, inst.arg_count, b.total_cells);
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, v, b.pool);
+    }
+
+    // 21: FinitePayloadProject
+    if op == 21 {
+        let fin: types.VmValue = frame.slots[inst.src0];
+        if fin.kind != 6 { return halt_with(st, types.outcome_trap(307)); }
+        if fin.aux != inst.aux { return halt_with(st, types.outcome_program_failure(144)); }
+        if inst.aux2 >= fin.pool_len { return halt_with(st, types.outcome_trap(308)); }
+        let fld: types.VmValue = st.pool.items[fin.pool_offset +% inst.aux2];
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, fld, st.pool);
+    }
+
+    // 22: FiniteIsVariant
+    if op == 22 {
+        let fin: types.VmValue = frame.slots[inst.src0];
+        if fin.kind != 6 { return halt_with(st, types.outcome_trap(309)); }
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, types.bool_value(fin.aux == inst.aux), st.pool);
+    }
+
+    // 23: SequenceReplace
+    if op == 23 {
+        let seq: types.VmValue = frame.slots[inst.src0];
+        let idx_v: types.VmValue = frame.slots[inst.src1];
+        let new_elem: types.VmValue = frame.slots[inst.src2];
+        if (seq.kind != 7 && seq.kind != 8) || idx_v.kind != 3 {
+            return halt_with(st, types.outcome_trap(310));
+        }
+        if idx_v.scalar >= seq.pool_len {
+            return halt_with(st, types.outcome_program_failure(145));
+        }
+        let b: PoolBatchResult = replace_pool_elem(st.pool, seq.pool_offset, seq.pool_len, idx_v.scalar, new_elem);
+        if !b.ok { return halt_with(st, types.outcome_budget_exhausted(2)); }
+        let v: types.VmValue = types.sequence_value(seq.aux, seq.aux2, b.offset, seq.pool_len, b.total_cells);
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, v, b.pool);
+    }
+
+    // 24: SequenceCopy
+    if op == 24 {
+        let dst_seq: types.VmValue = frame.slots[inst.src0];
+        let dst_off: types.VmValue = frame.slots[inst.src1];
+        let src_seq: types.VmValue = frame.slots[inst.src2];
+        let src_off: types.VmValue = frame.slots[inst.aux];
+        let copy_len: types.VmValue = frame.slots[inst.aux2];
+        if (dst_seq.kind != 7 && dst_seq.kind != 8) || (src_seq.kind != 7 && src_seq.kind != 8) {
+            return halt_with(st, types.outcome_trap(311));
+        }
+        if dst_off.scalar +% copy_len.scalar > dst_seq.pool_len
+            || src_off.scalar +% copy_len.scalar > src_seq.pool_len {
+            return halt_with(st, types.outcome_program_failure(146));
+        }
+        let b: PoolBatchResult = copy_into_pool_seq(
+            st.pool, dst_seq.pool_offset, dst_seq.pool_len, dst_off.scalar,
+            src_seq.pool_offset, src_off.scalar, copy_len.scalar
+        );
+        if !b.ok { return halt_with(st, types.outcome_budget_exhausted(2)); }
+        let v: types.VmValue = types.sequence_value(dst_seq.aux, dst_seq.aux2, b.offset, dst_seq.pool_len, b.total_cells);
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, v, b.pool);
+    }
+
+    // 27: Float
+    if op == 27 {
+        let r: scalar.ScalarResult = scalar.eval_float_op(inst.op_code, frame.slots[inst.src0], frame.slots[inst.src1]);
+        if !r.ok { return halt_with(st, r.outcome); }
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, r.value, st.pool);
+    }
+
+    // 28: FloatCompare
+    if op == 28 {
+        let r: scalar.ScalarResult = scalar.eval_float_cmp(inst.op_code, frame.slots[inst.src0], frame.slots[inst.src1]);
+        if !r.ok { return halt_with(st, r.outcome); }
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, r.value, st.pool);
+    }
+
+    // 29: FloatIntrinsic
+    if op == 29 {
+        let r: scalar.ScalarResult = scalar.eval_float_intrinsic(inst.op_code, frame.slots[inst.src0]);
+        if !r.ok { return halt_with(st, r.outcome); }
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, r.value, st.pool);
+    }
+
+    // 30: ByteSequenceCompare
+    if op == 30 {
+        let r: scalar.ScalarResult = scalar.eval_byte_seq_cmp(inst.op_code, frame.slots[inst.src0], frame.slots[inst.src1], st.pool);
+        if !r.ok { return halt_with(st, r.outcome); }
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, r.value, st.pool);
+    }
+
+    // 31: HostCall (capability + effect budget + provider dispatch)
+    if op == 31 {
+        let m_eff: types.MeterResult = types.charge_effect(st.usage, st.envelope);
+        if !m_eff.ok {
+            return VmState { ..st, usage: m_eff.usage, halted: true, outcome: m_eff.outcome };
+        }
+        let d: cap.DispatchResult = cap.mediate_host_call(
+            st.caps, st.providers, st.effects, inst.aux, inst.aux2, inst.arg_count
+        );
+        let st2: VmState = VmState { ..st, usage: m_eff.usage, effects: d.log };
+        if !d.ok { return halt_with(st2, d.outcome); }
+        return commit_slot_and_advance(st2, top_idx, frame, inst.dst, d.value, st2.pool);
+    }
+
+    // 32: Effect (capability + effect budget + observation log)
+    if op == 32 {
+        let m_eff: types.MeterResult = types.charge_effect(st.usage, st.envelope);
+        if !m_eff.ok {
+            return VmState { ..st, usage: m_eff.usage, halted: true, outcome: m_eff.outcome };
+        }
+        let d: cap.DispatchResult = cap.mediate_effect(st.caps, st.effects, inst.aux, inst.aux2);
+        let st2: VmState = VmState { ..st, usage: m_eff.usage, effects: d.log };
+        if !d.ok { return halt_with(st2, d.outcome); }
+        return commit_slot_and_advance(st2, top_idx, frame, inst.dst, d.value, st2.pool);
+    }
+
+    // 33: ViewNarrow
+    if op == 33 {
+        let vw: types.VmValue = frame.slots[inst.src0];
+        if vw.kind != 7 && vw.kind != 8 { return halt_with(st, types.outcome_trap(312)); }
+        if vw.pool_len > inst.aux { return halt_with(st, types.outcome_program_failure(147)); }
+        let narrowed: types.VmValue = VmValue_view_narrow(vw, inst.aux);
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, narrowed, st.pool);
+    }
+
+    // 34: BoundCheck
+    if op == 34 {
+        let val: types.VmValue = frame.slots[inst.src0];
+        if val.kind != 3 { return halt_with(st, types.outcome_trap(313)); }
+        if val.scalar >= inst.aux { return halt_with(st, types.outcome_program_failure(148)); }
+        return commit_slot_and_advance(st, top_idx, frame, inst.dst, types.bool_value(true), st.pool);
+    }
+
+    return halt_with(st, types.outcome_unsupported(op));
+}
+
+fn VmValue_view_narrow(vw: types.VmValue, new_max: u64) -> (result: types.VmValue) {
+    return types.VmValue { ..vw, kind: 8, aux2: new_max };
+}
+
+fn exec_call(prog: bc.VmProgram, st: VmState, top_idx: u64, caller: VmFrame, inst: bc.InstrDef) -> (result: VmState) {
+    let callee_idx: u64 = inst.aux;
+    if callee_idx >= prog.function_count {
+        return halt_with(st, types.outcome_trap(320));
+    }
+    if st.frame_depth >= 16 {
+        return halt_with(st, types.outcome_budget_exhausted(1));
+    }
+    let m_call: types.MeterResult = types.enter_call(st.usage, st.envelope);
+    if !m_call.ok {
+        return VmState { ..st, usage: m_call.usage, halted: true, outcome: m_call.outcome };
+    }
+    let callee_def: bc.FunctionDef = prog.functions[callee_idx];
+    let callee_entry: bc.BlockDef = prog.blocks[callee_def.entry_block];
+    if inst.arg_count != callee_def.param_count {
+        return halt_with(st, types.outcome_trap(321));
+    }
+    let caller_next: VmFrame = VmFrame { ..caller, ip: caller.ip +% 1 };
+    let new_f0: VmFrame = VmFrame {
+        ..blank_frame(),
+        fn_index: callee_idx,
+        block_index: callee_def.entry_block,
+        ip: 0,
+        return_dst: inst.dst,
+        seq: st.next_frame_seq
+    };
+    let bound: FrameWriteResult = copy_call_args(
+        prog, caller, new_f0, m_call.usage, st.envelope,
+        inst.arg_start, inst.arg_count, callee_entry.param_slot_start
+    );
+    if !bound.ok {
+        return VmState { ..st, usage: bound.usage, halted: true, outcome: bound.outcome };
+    }
+    let frames1: [VmFrame; 16] = replace(st.frames, top_idx, caller_next);
+    let frames2: [VmFrame; 16] = replace(frames1, st.frame_depth, bound.frame);
+    return VmState {
+        ..st,
+        frames: frames2,
+        frame_depth: st.frame_depth +% 1,
+        next_frame_seq: st.next_frame_seq +% 1,
+        usage: bound.usage
+    };
+}
+
+fn copy_call_args(
+    prog: bc.VmProgram,
+    caller: VmFrame,
+    callee: VmFrame,
+    usage: types.ResourceUsage,
+    env: types.ResourceEnvelope,
+    arg_start: u64,
+    arg_count: u64,
+    param_base: u64
+) -> (result: FrameWriteResult) {
+    let init_r: FrameWriteResult = FrameWriteResult {
+        frame: callee, usage: usage, ok: true, outcome: types.outcome_completed()
+    };
+    iterate i up_to 16 carrying r: FrameWriteResult = init_r {
+        if i >= arg_count || !r.ok { return r; }
+        let src_slot: u64 = prog.arg_slots[arg_start +% i];
+        let val: types.VmValue = caller.slots[select(src_slot < 64, src_slot, 0)];
+        next r = frame_write_slot(r.frame, r.usage, env, param_base +% i, val);
+    }
+    return r;
+}
+
+// Snapshot block-argument values before writing target block parameters
+// (so parallel phi-like swaps never clobber each other).
+record ArgSnapshot {
+    vals: [types.VmValue; 16],
+    count: u64
+}
+
+fn snapshot_branch_args(prog: bc.VmProgram, frame: VmFrame, arg_start: u64, arg_count: u64) -> (result: ArgSnapshot) {
+    let u: types.VmValue = types.unit_value();
+    let init_s: ArgSnapshot = ArgSnapshot { vals: [u; 16], count: arg_count };
+    iterate i up_to 16 carrying s: ArgSnapshot = init_s {
+        if i >= arg_count { return s; }
+        let slot: u64 = prog.arg_slots[arg_start +% i];
+        let val: types.VmValue = frame.slots[select(slot < 64, slot, 0)];
+        next s = ArgSnapshot { ..s, vals: replace(s.vals, i, val) };
+    }
+    return s;
+}
+
+fn write_branch_params(
+    frame: VmFrame,
+    usage: types.ResourceUsage,
+    env: types.ResourceEnvelope,
+    param_base: u64,
+    snap: ArgSnapshot
+) -> (result: FrameWriteResult) {
+    let init_r: FrameWriteResult = FrameWriteResult {
+        frame: frame, usage: usage, ok: true, outcome: types.outcome_completed()
+    };
+    iterate i up_to 16 carrying r: FrameWriteResult = init_r {
+        if i >= snap.count || !r.ok { return r; }
+        next r = frame_write_slot(r.frame, r.usage, env, param_base +% i, snap.vals[i]);
+    }
+    return r;
+}
+
+// Check bounded iteration header activations and reset strictly nested regions.
+record IterUpdateResult {
+    frame: VmFrame,
+    usage: types.ResourceUsage,
+    ok: bool,
+    outcome: types.VmOutcome
+}
+
+fn update_iterations_on_branch(
+    prog: bc.VmProgram,
+    frame: VmFrame,
+    usage: types.ResourceUsage,
+    env: types.ResourceEnvelope,
+    target_block: u64
+) -> (result: IterUpdateResult) {
+    let fdef: bc.FunctionDef = prog.functions[frame.fn_index];
+    let init_r: IterUpdateResult = IterUpdateResult {
+        frame: frame, usage: usage, ok: true, outcome: types.outcome_completed()
+    };
+    iterate k up_to 32 carrying r: IterUpdateResult = init_r {
+        if k >= fdef.iter_count || !r.ok { return r; }
+        let idx: u64 = fdef.iter_start +% k;
+        let reg: bc.IterRegionDef = prog.iters[idx];
+        let is_header: bool = reg.header_block == target_block;
+        next r = apply_iter_region(prog, r, env, idx, reg, is_header);
+    }
+    return r;
+}
+
+fn apply_iter_region(
+    prog: bc.VmProgram,
+    r: IterUpdateResult,
+    env: types.ResourceEnvelope,
+    idx: u64,
+    reg: bc.IterRegionDef,
+    is_header: bool
+) -> (result: IterUpdateResult) {
+    if !is_header { return r; }
+    let m_it: types.MeterResult = types.charge_iteration(r.usage, env);
+    if !m_it.ok {
+        return IterUpdateResult { frame: r.frame, usage: m_it.usage, ok: false, outcome: m_it.outcome };
+    }
+    let next_cnt: u64 = r.frame.iter_counts[idx] +% 1;
+    if reg.max_iterations > 0 && next_cnt > reg.max_iterations {
+        return IterUpdateResult {
+            frame: r.frame, usage: m_it.usage, ok: false,
+            outcome: types.outcome_budget_exhausted(4)
+        };
+    }
+    let counts1: [u64; 32] = replace(r.frame.iter_counts, idx, next_cnt);
+    let counts2: [u64; 32] = reset_nested_iters(prog, counts1, idx);
+    return IterUpdateResult {
+        frame: VmFrame { ..r.frame, iter_counts: counts2 },
+        usage: m_it.usage,
+        ok: true,
+        outcome: types.outcome_completed()
+    };
+}
+
+fn reset_nested_iters(prog: bc.VmProgram, counts: [u64; 32], parent_idx: u64) -> (result: [u64; 32]) {
+    iterate j up_to 32 carrying c: [u64; 32] = counts {
+        if j >= prog.iter_count { return c; }
+        let reg: bc.IterRegionDef = prog.iters[j];
+        let child: bool = reg.has_parent && reg.parent_region == parent_idx;
+        next c = select(child, replace(c, j, 0), c);
+    }
+    return c;
+}
+
+fn take_branch(
+    prog: bc.VmProgram,
+    st: VmState,
+    top_idx: u64,
+    frame: VmFrame,
+    target_block: u64,
+    arg_start: u64,
+    arg_count: u64
+) -> (result: VmState) {
+    let target_def: bc.BlockDef = prog.blocks[target_block];
+    if arg_count != target_def.param_count {
+        return halt_with(st, types.outcome_trap(330));
+    }
+    let snap: ArgSnapshot = snapshot_branch_args(prog, frame, arg_start, arg_count);
+    let w: FrameWriteResult = write_branch_params(frame, st.usage, st.envelope, target_def.param_slot_start, snap);
+    if !w.ok {
+        return VmState { ..st, usage: w.usage, halted: true, outcome: w.outcome };
+    }
+    let it: IterUpdateResult = update_iterations_on_branch(prog, w.frame, w.usage, st.envelope, target_block);
+    if !it.ok {
+        return VmState { ..st, usage: it.usage, halted: true, outcome: it.outcome };
+    }
+    let moved: VmFrame = VmFrame { ..it.frame, block_index: target_block, ip: 0 };
+    return VmState {
+        ..st,
+        frames: replace(st.frames, top_idx, moved),
+        usage: it.usage
+    };
+}
+
+fn exec_terminator(prog: bc.VmProgram, st: VmState, top_idx: u64, frame: VmFrame, blk: bc.BlockDef) -> (result: VmState) {
+    // 0: Return
+    if blk.term_kind == 0 {
+        let ret_val: types.VmValue = select(blk.term_has_value, frame.slots[blk.term_cond], types.unit_value());
+        let u_rel: types.ResourceUsage = frame_release_all(frame, st.usage);
+        let u_exit: types.ResourceUsage = types.exit_call(u_rel);
+        if st.frame_depth <= 1 {
+            return VmState {
+                ..st,
+                halted: true,
+                outcome: types.outcome_completed(),
+                returned: ret_val,
+                has_returned: blk.term_has_value,
+                frame_depth: 0,
+                usage: u_exit
+            };
+        }
+        let caller_idx: u64 = top_idx -% 1;
+        let caller: VmFrame = st.frames[caller_idx];
+        let w: FrameWriteResult = frame_write_slot(caller, u_exit, st.envelope, frame.return_dst, ret_val);
+        if !w.ok {
+            return VmState { ..st, usage: w.usage, halted: true, outcome: w.outcome };
+        }
+        return VmState {
+            ..st,
+            frames: replace(st.frames, caller_idx, w.frame),
+            frame_depth: st.frame_depth -% 1,
+            usage: w.usage
+        };
+    }
+
+    // 1: Branch
+    if blk.term_kind == 1 {
+        return take_branch(prog, st, top_idx, frame, blk.term_target0, blk.term_arg_start, blk.term_arg_count);
+    }
+
+    // 2: ConditionalBranch
+    if blk.term_kind == 2 {
+        let cond: types.VmValue = frame.slots[blk.term_cond];
+        if cond.kind != 1 { return halt_with(st, types.outcome_trap(331)); }
+        if cond.scalar != 0 {
+            return take_branch(prog, st, top_idx, frame, blk.term_target0, blk.term_arg_start, blk.term_arg_count);
+        }
+        return take_branch(prog, st, top_idx, frame, blk.term_target1, blk.term_else_arg_start, blk.term_else_arg_count);
+    }
+
+    // 3: Failure
+    return halt_with(st, types.outcome_program_failure(blk.term_failure_code));
+}
+
+// Execute exactly one VM step (one instruction or one terminator edge).
+fn step_once(prog: bc.VmProgram, st: VmState) -> (result: VmState) {
+    if st.halted || st.frame_depth == 0 {
+        return st;
+    }
+    let m_step: types.MeterResult = types.charge_step(st.usage, st.envelope);
+    if !m_step.ok {
+        return VmState { ..st, usage: m_step.usage, halted: true, outcome: m_step.outcome };
+    }
+    let st1: VmState = VmState { ..st, usage: m_step.usage };
+    let top_idx: u64 = st1.frame_depth -% 1;
+    let frame: VmFrame = st1.frames[top_idx];
+    let blk: bc.BlockDef = prog.blocks[frame.block_index];
+    if frame.ip < blk.instr_count {
+        let inst: bc.InstrDef = prog.instrs[blk.instr_start +% frame.ip];
+        return exec_instruction(prog, st1, top_idx, frame, inst);
+    }
+    return exec_terminator(prog, st1, top_idx, frame, blk);
+}
+
+fn run_chunk_64(prog: bc.VmProgram, st: VmState) -> (result: VmState) {
+    iterate i up_to 64 carrying cur: VmState = st {
+        if cur.halted { return cur; }
+        next cur = step_once(prog, cur);
+    }
+    return cur;
+}
+
+// Execute up to 4096 steps (64 x 64 bounded chunks) or until halted.
+fn execute(prog: bc.VmProgram, st: VmState) -> (result: VmState) {
+    iterate outer up_to 64 carrying cur: VmState = st {
+        if cur.halted { return cur; }
+        next cur = run_chunk_64(prog, cur);
+    }
+    return cur;
+}

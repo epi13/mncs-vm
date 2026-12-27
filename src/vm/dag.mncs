@@ -1,0 +1,309 @@
+mncs 0.19;
+
+// Canonical MNCS-native shared-node DAG verifier and artifact content-identity checker.
+//
+// Enforces the exact `docs/SSA-ENCODING.md` contract in pure MNCS:
+// - DAG node kinds: Null (0), Bool (1), Int (2), Str (3), Array (4), Object (5)
+// - Root must be the final node (`root == node_count - 1`)
+// - All child references must point strictly backward (`ref < current_idx`)
+// - Every node must be reachable from `root`
+// - Object keys must reference string nodes and be strictly sorted and unique
+// - Expanded value count <= 8_000_000 and nesting depth <= 128
+// - Sealed content identity `sha256:<hex>` computed via `mncs.std.sha256.v1`
+module mncs.vm.dag.v1;
+
+use mncs.std.sha256.v1 as sha256;
+use mncs.std.encoding.v1 as encoding;
+
+// DAG node kinds:
+// 0 = Null, 1 = Bool, 2 = Int, 3 = Str, 4 = Array, 5 = Object
+record DagNode {
+    kind: u64,
+    bool_val: bool,
+    int_val: i64,
+    str_hash: u64,
+    str_len: u64,
+    child_start: u64,
+    child_count: u64
+}
+
+// For Object nodes, child entries are stored as (key_node_idx, val_node_idx) pairs
+// in `refs` (2 * pair_count entries). For Array nodes, `refs` stores element node indices.
+record DagGraph {
+    nodes: [DagNode; 128],
+    node_count: u64,
+    refs: [u64; 256],
+    ref_count: u64,
+    root: u64,
+    // Strictly increasing key-order ranks for string nodes (lexicographic comparison key).
+    str_ranks: [u64; 128]
+}
+
+// Validation result:
+// status:
+// 0 = valid
+// 1 = empty or root != node_count - 1
+// 2 = backward reference violation (ref >= current node index)
+// 3 = unreachable node
+// 4 = object key is not a string node
+// 5 = object keys not strictly sorted and unique
+// 6 = expansion count exceeds 8_000_000
+// 7 = nesting depth exceeds 128
+// 8 = malformed child slice bounds
+record DagVerifyResult {
+    ok: bool,
+    status: u64,
+    expanded_count: u64,
+    max_depth: u64
+}
+
+record NodeEvalState {
+    ok: bool,
+    status: u64,
+    sizes: [u64; 128],
+    depths: [u64; 128],
+    referenced: [bool; 128]
+}
+
+fn blank_node() -> (result: DagNode) {
+    return DagNode {
+        kind: 0, bool_val: false, int_val: 0, str_hash: 0, str_len: 0,
+        child_start: 0, child_count: 0
+    };
+}
+
+fn dag_init() -> (result: DagGraph) {
+    return DagGraph {
+        nodes: [blank_node(); 128],
+        node_count: 0,
+        refs: [0; 256],
+        ref_count: 0,
+        root: 0,
+        str_ranks: [0; 128]
+    };
+}
+
+fn max_u64(a: u64, b: u64) -> (result: u64) {
+    return select(a > b, a, b);
+}
+
+record ChildScan {
+    ok: bool,
+    status: u64,
+    size: u64,
+    depth: u64,
+    referenced: [bool; 128],
+    prev_rank: u64,
+    has_prev: bool
+}
+
+fn scan_array_children(
+    dag: DagGraph,
+    st: NodeEvalState,
+    node_idx: u64,
+    start: u64,
+    count: u64
+) -> (result: ChildScan) {
+    let init_s: ChildScan = ChildScan {
+        ok: true, status: 0, size: 1, depth: 1,
+        referenced: st.referenced, prev_rank: 0, has_prev: false
+    };
+    if start +% count > dag.ref_count {
+        return ChildScan { ..init_s, ok: false, status: 8 };
+    }
+    iterate k up_to 64 carrying s: ChildScan = init_s {
+        if k >= count || !s.ok { return s; }
+        let ref_idx: u64 = dag.refs[start +% k];
+        if ref_idx >= node_idx {
+            return ChildScan { ..s, ok: false, status: 2 };
+        }
+        let next_size: u64 = s.size +% st.sizes[ref_idx];
+        let next_depth: u64 = max_u64(s.depth, st.depths[ref_idx] +% 1);
+        let over_size: bool = next_size > 8000000;
+        let over_depth: bool = next_depth > 128;
+        next s = ChildScan {
+            ..s,
+            ok: !over_size && !over_depth,
+            status: select(over_size, 6, select(over_depth, 7, 0)),
+            size: next_size,
+            depth: next_depth,
+            referenced: replace(s.referenced, ref_idx, true)
+        };
+    }
+    return s;
+}
+
+fn scan_object_children(
+    dag: DagGraph,
+    st: NodeEvalState,
+    node_idx: u64,
+    start: u64,
+    pair_count: u64
+) -> (result: ChildScan) {
+    let init_s: ChildScan = ChildScan {
+        ok: true, status: 0, size: 1, depth: 1,
+        referenced: st.referenced, prev_rank: 0, has_prev: false
+    };
+    if start +% (pair_count *% 2) > dag.ref_count {
+        return ChildScan { ..init_s, ok: false, status: 8 };
+    }
+    iterate k up_to 64 carrying s: ChildScan = init_s {
+        if k >= pair_count || !s.ok { return s; }
+        let k_ref: u64 = dag.refs[start +% (k *% 2)];
+        let v_ref: u64 = dag.refs[start +% (k *% 2) +% 1];
+        if k_ref >= node_idx || v_ref >= node_idx {
+            return ChildScan { ..s, ok: false, status: 2 };
+        }
+        if dag.nodes[k_ref].kind != 3 {
+            return ChildScan { ..s, ok: false, status: 4 };
+        }
+        let k_rank: u64 = dag.str_ranks[k_ref];
+        if s.has_prev && k_rank <= s.prev_rank {
+            return ChildScan { ..s, ok: false, status: 5 };
+        }
+        let next_size: u64 = s.size +% st.sizes[k_ref] +% st.sizes[v_ref];
+        let kd: u64 = st.depths[k_ref] +% 1;
+        let vd: u64 = st.depths[v_ref] +% 1;
+        let next_depth: u64 = max_u64(s.depth, max_u64(kd, vd));
+        let over_size: bool = next_size > 8000000;
+        let over_depth: bool = next_depth > 128;
+        let ref1: [bool; 128] = replace(s.referenced, k_ref, true);
+        let ref2: [bool; 128] = replace(ref1, v_ref, true);
+        next s = ChildScan {
+            ok: !over_size && !over_depth,
+            status: select(over_size, 6, select(over_depth, 7, 0)),
+            size: next_size,
+            depth: next_depth,
+            referenced: ref2,
+            prev_rank: k_rank,
+            has_prev: true
+        };
+    }
+    return s;
+}
+
+fn step_dag_node(dag: DagGraph, st: NodeEvalState, idx: u64) -> (result: NodeEvalState) {
+    let n: DagNode = dag.nodes[idx];
+    if n.kind == 4 {
+        let cs: ChildScan = scan_array_children(dag, st, idx, n.child_start, n.child_count);
+        if !cs.ok { return NodeEvalState { ..st, ok: false, status: cs.status }; }
+        return NodeEvalState {
+            ok: true,
+            status: 0,
+            sizes: replace(st.sizes, idx, cs.size),
+            depths: replace(st.depths, idx, cs.depth),
+            referenced: cs.referenced
+        };
+    }
+    if n.kind == 5 {
+        let cs: ChildScan = scan_object_children(dag, st, idx, n.child_start, n.child_count);
+        if !cs.ok { return NodeEvalState { ..st, ok: false, status: cs.status }; }
+        return NodeEvalState {
+            ok: true,
+            status: 0,
+            sizes: replace(st.sizes, idx, cs.size),
+            depths: replace(st.depths, idx, cs.depth),
+            referenced: cs.referenced
+        };
+    }
+    return NodeEvalState {
+        ..st,
+        sizes: replace(st.sizes, idx, 1),
+        depths: replace(st.depths, idx, 1)
+    };
+}
+
+fn verify_dag_chunk(dag: DagGraph, st: NodeEvalState, base: u64) -> (result: NodeEvalState) {
+    iterate j up_to 64 carrying cur: NodeEvalState = st {
+        let idx: u64 = base +% j;
+        if idx >= dag.node_count || !cur.ok { return cur; }
+        next cur = step_dag_node(dag, cur, idx);
+    }
+    return cur;
+}
+
+fn verify_dag(dag: DagGraph) -> (result: DagVerifyResult) {
+    if dag.node_count == 0 || dag.node_count > 128 || dag.root != dag.node_count -% 1 {
+        return DagVerifyResult { ok: false, status: 1, expanded_count: 0, max_depth: 0 };
+    }
+    let init_ref: [bool; 128] = replace([false; 128], dag.root, true);
+    let init_st: NodeEvalState = NodeEvalState {
+        ok: true, status: 0, sizes: [0; 128], depths: [0; 128], referenced: init_ref
+    };
+    let st1: NodeEvalState = verify_dag_chunk(dag, init_st, 0);
+    let st2: NodeEvalState = select(st1.ok, verify_dag_chunk(dag, st1, 64), st1);
+    if !st2.ok {
+        return DagVerifyResult { ok: false, status: st2.status, expanded_count: 0, max_depth: 0 };
+    }
+    // Every node must be reachable from root.
+    let reach1: bool = check_reachable_chunk(st2.referenced, 0, dag.node_count);
+    let reach2: bool = check_reachable_chunk(st2.referenced, 64, dag.node_count);
+    if !reach1 || !reach2 {
+        return DagVerifyResult { ok: false, status: 3, expanded_count: 0, max_depth: 0 };
+    }
+    return DagVerifyResult {
+        ok: true,
+        status: 0,
+        expanded_count: st2.sizes[dag.root],
+        max_depth: st2.depths[dag.root]
+    };
+}
+
+fn check_reachable_chunk(referenced: [bool; 128], base: u64, total: u64) -> (result: bool) {
+    iterate j up_to 64 carrying all_ok: bool = true {
+        let idx: u64 = base +% j;
+        if idx >= total || !all_ok { return all_ok; }
+        next all_ok = referenced[idx];
+    }
+    return all_ok;
+}
+
+// Compute canonical SHA-256 content identity over up to 4096 canonical bytes
+// using `mncs.std.sha256.v1`.
+fn compute_artifact_digest(canonical: [byte; up_to 4096]) -> (result: [byte; 32]) {
+    let s0: sha256.DigestState = sha256.init();
+    let k: [u32; 64] = sha256.standard_round_constants();
+    iterate blk up_to 64 carrying st: sha256.DigestState = s0 {
+        let base: u64 = blk *% 64;
+        if base >= canonical.len { return sha256.finalize(st, k); }
+        let end: u64 = select(base +% 64 <= canonical.len, base +% 64, canonical.len);
+        let chunk: [byte; up_to 64] = canonical[base..end];
+        next st = sha256.update(st, chunk, chunk.len, k);
+    }
+    return sha256.finalize(st, k);
+}
+
+// Verify that canonical artifact bytes hash to the expected 32-byte digest.
+fn verify_artifact_identity(
+    canonical: [byte; up_to 4096],
+    expected_digest: [byte; 32]
+) -> (result: bool) {
+    let actual: [byte; 32] = compute_artifact_digest(canonical);
+    return actual == expected_digest;
+}
+
+// Format a 32-byte digest into `sha256:<64 lowercase hex bytes>` (71 bytes).
+fn hex_nibble(n: u64) -> (result: byte) {
+    let code: u64 = select(n < 10, 48 +% n, 87 +% n);
+    return code as byte;
+}
+
+fn format_artifact_id(digest: [byte; 32]) -> (result: [byte; 71]) {
+    // Prefix "sha256:" = [115, 104, 97, 50, 53, 54, 58]
+    let p0: [byte; 71] = [0; 71];
+    let p1: [byte; 71] = replace(p0, 0, 115);
+    let p2: [byte; 71] = replace(p1, 1, 104);
+    let p3: [byte; 71] = replace(p2, 2, 97);
+    let p4: [byte; 71] = replace(p3, 3, 50);
+    let p5: [byte; 71] = replace(p4, 4, 53);
+    let p6: [byte; 71] = replace(p5, 5, 54);
+    let p7: [byte; 71] = replace(p6, 6, 58);
+    iterate i up_to 32 carrying out: [byte; 71] = p7 {
+        let b: u64 = digest[i] as u64;
+        let hi: byte = hex_nibble((b >> 4) & 15);
+        let lo: byte = hex_nibble(b & 15);
+        let out1: [byte; 71] = replace(out, 7 +% (i *% 2), hi);
+        next out = replace(out1, 8 +% (i *% 2), lo);
+    }
+    return out;
+}

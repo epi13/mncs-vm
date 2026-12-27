@@ -1,0 +1,117 @@
+mncs 0.19;
+
+module mncs.vm.tests.debug_dag;
+
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.vm.types.v1 as types;
+use mncs.vm.bytecode.v1 as bc;
+use mncs.vm.authority.v1 as cap;
+use mncs.vm.engine.v1 as engine;
+use mncs.vm.debug.v1 as dbg;
+use mncs.vm.dag.v1 as dag;
+
+fn u64_ty() -> (result: types.VmType) {
+    return types.VmType { kind: 3, bits: 64, signed: false, bound_kind: 0, bound_len: 0, schema_id: 0 };
+}
+
+fn simple_add_program() -> (result: bc.VmProgram) {
+    let p0: bc.VmProgram = bc.program_init();
+    let bi: bc.InstrDef = bc.blank_instr();
+    let bb: bc.BlockDef = bc.blank_block();
+    let bf: bc.FunctionDef = bc.blank_function();
+    // inst 0: dst=0 = Const 15
+    // inst 1: dst=1 = Const 27
+    // inst 2: dst=2 = Add(0, 1)
+    // term: Return 2
+    let ins0: [bc.InstrDef; 512] = replace(p0.instrs, 0, bc.InstrDef { ..bi, opcode: 1, dst: 0, imm_u64: 15, result_ty: u64_ty() });
+    let ins1: [bc.InstrDef; 512] = replace(ins0, 1, bc.InstrDef { ..bi, opcode: 1, dst: 1, imm_u64: 27, result_ty: u64_ty() });
+    let ins2: [bc.InstrDef; 512] = replace(ins1, 2, bc.InstrDef { ..bi, opcode: 3, dst: 2, src0: 0, src1: 1, op_code: 1, intent: 1, result_ty: u64_ty() });
+    let b0: bc.BlockDef = bc.BlockDef { ..bb, param_slot_start: 0, param_count: 0, instr_start: 0, instr_count: 3, term_kind: 0, term_cond: 2, term_has_value: true };
+    let f0: bc.FunctionDef = bc.FunctionDef { ..bf, entry_block: 0, param_count: 0, slot_count: 4, block_start: 0, block_count: 1 };
+    return bc.VmProgram {
+        ..p0,
+        functions: replace(p0.functions, 0, f0), function_count: 1,
+        blocks: replace(p0.blocks, 0, b0), block_count: 1,
+        instrs: ins2, instr_count: 3
+    };
+}
+
+test debug_breakpoints_stepping_and_terminate() -> (result: TestResult) {
+    let prog: bc.VmProgram = simple_add_program();
+    let no_args: [types.VmValue; up_to 16] = [];
+    let vm0: engine.VmState = engine.init_state(prog, 0, no_args, types.default_envelope(), cap.cap_env_empty(), cap.provider_table_empty());
+
+    // Set breakpoint at (fn=0, blk=0, ip=2) before Add
+    let d0: dbg.DebugSession = dbg.add_breakpoint(dbg.debug_init(vm0), 0, 0, 2);
+    let d1: dbg.DebugSession = dbg.debug_continue(prog, d0);
+    let s0: dbg.SlotInspection = dbg.inspect_slot(d1, 0, 0);
+    let s1: dbg.SlotInspection = dbg.inspect_slot(d1, 0, 1);
+
+    // Step one instruction (executes Add -> slot 2 = 42)
+    let d2: dbg.DebugSession = dbg.debug_step_instruction(prog, d1);
+    let s2: dbg.SlotInspection = dbg.inspect_slot(d2, 0, 2);
+
+    // Continue to completion
+    let d3: dbg.DebugSession = dbg.debug_continue(prog, d2);
+
+    // Separate session terminated explicitly before completion
+    let dt: dbg.DebugSession = dbg.debug_terminate(d1, 77);
+
+    return from_assertion(equals_bool(
+        true,
+        d1.stop_reason == 3 && d1.stop_detail == 0
+            && s0.valid && s0.live && s0.value.scalar == 15
+            && s1.valid && s1.live && s1.value.scalar == 27
+            && d2.stop_reason == 2 && s2.live && s2.value.scalar == 42
+            && d3.stop_reason == 1 && d3.vm.halted && d3.vm.returned.scalar == 42
+            && dt.stop_reason == 6 && dt.vm.halted && dt.vm.outcome.kind == 9 && dt.vm.outcome.code == 77,
+        20301
+    ));
+}
+
+test dag_validation_and_sha256_identity() -> (result: TestResult) {
+    // Valid DAG: node 0 = Str("a", rank 1), node 1 = Int(42), node 2 = Obj({0: 1})
+    let g0: dag.DagGraph = dag.dag_init();
+    let bn: dag.DagNode = dag.blank_node();
+    let n0: dag.DagNode = dag.DagNode { ..bn, kind: 3, str_len: 1 };
+    let n1: dag.DagNode = dag.DagNode { ..bn, kind: 2, int_val: 42 };
+    let n2: dag.DagNode = dag.DagNode { ..bn, kind: 5, child_start: 0, child_count: 1 };
+    let nodes1: [dag.DagNode; 128] = replace(g0.nodes, 0, n0);
+    let nodes2: [dag.DagNode; 128] = replace(nodes1, 1, n1);
+    let nodes3: [dag.DagNode; 128] = replace(nodes2, 2, n2);
+    let refs1: [u64; 256] = replace(g0.refs, 0, 0);
+    let refs2: [u64; 256] = replace(refs1, 1, 1);
+    let ranks1: [u64; 128] = replace(g0.str_ranks, 0, 1);
+    let valid_g: dag.DagGraph = dag.DagGraph {
+        nodes: nodes3, node_count: 3, refs: refs2, ref_count: 2, root: 2, str_ranks: ranks1
+    };
+    let vr_ok: dag.DagVerifyResult = dag.verify_dag(valid_g);
+
+    // Invalid DAG: forward/self reference (node 2 references node 2) -> status 2
+    let bad_refs: [u64; 256] = replace(refs2, 1, 2);
+    let vr_back: dag.DagVerifyResult = dag.verify_dag(dag.DagGraph { ..valid_g, refs: bad_refs });
+
+    // Invalid DAG: non-string object key (key = node 1 Int) -> status 4
+    let bad_key_refs: [u64; 256] = replace(refs2, 0, 1);
+    let vr_key: dag.DagVerifyResult = dag.verify_dag(dag.DagGraph { ..valid_g, refs: bad_key_refs });
+
+    // SHA-256 content identity verification & tamper rejection
+    let payload: [byte; up_to 4096] = [123, 34, 97, 34, 58, 52, 50, 125];
+    let tampered: [byte; up_to 4096] = [123, 34, 97, 34, 58, 52, 51, 125];
+    let dig: [byte; 32] = dag.compute_artifact_digest(payload);
+    let id_ok: bool = dag.verify_artifact_identity(payload, dig);
+    let id_tamper: bool = dag.verify_artifact_identity(tampered, dig);
+    let fmt: [byte; 71] = dag.format_artifact_id(dig);
+    // Prefix is "sha256:"
+    let prefix_ok: bool = fmt[0] == 115 && fmt[1] == 104 && fmt[2] == 97 && fmt[6] == 58;
+
+    return from_assertion(equals_bool(
+        true,
+        vr_ok.ok && vr_ok.expanded_count == 3 && vr_ok.max_depth == 2
+            && !vr_back.ok && vr_back.status == 2
+            && !vr_key.ok && vr_key.status == 4
+            && id_ok && !id_tamper && prefix_ok,
+        20302
+    ));
+}

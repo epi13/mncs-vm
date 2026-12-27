@@ -1,0 +1,202 @@
+mncs 0.19;
+
+// Canonical MNCS-native VM live-debug state machine.
+//
+// Operates directly on `mncs.vm.engine.v1` via `step_once`, ensuring live
+// debugging and unobserved execution share one canonical semantic engine.
+// Supports breakpoints, step/over/out/continue, frame/slot inspection,
+// deterministic transition digesting, and explicit debugger termination.
+module mncs.vm.debug.v1;
+
+use mncs.vm.types.v1 as types;
+use mncs.vm.bytecode.v1 as bc;
+use mncs.vm.engine.v1 as engine;
+
+// Stop reasons:
+// 0 = none (running)
+// 1 = halted (reached terminal outcome)
+// 2 = step_complete
+// 3 = breakpoint_hit (stop_detail = breakpoint id)
+// 4 = effect_stop
+// 5 = failure_stop
+// 6 = terminated_by_debugger
+
+record Breakpoint {
+    active: bool,
+    fn_index: u64,
+    block_index: u64,
+    ip: u64
+}
+
+record DebugSession {
+    vm: engine.VmState,
+    breakpoints: [Breakpoint; 16],
+    breakpoint_count: u64,
+    break_on_effect: bool,
+    break_on_failure: bool,
+    stop_reason: u64,
+    stop_detail: u64,
+    transition_digest: u64,
+    events_recorded: u64
+}
+
+record SlotInspection {
+    valid: bool,
+    live: bool,
+    value: types.VmValue
+}
+
+fn blank_bp() -> (result: Breakpoint) {
+    return Breakpoint { active: false, fn_index: 0, block_index: 0, ip: 0 };
+}
+
+fn debug_init(vm: engine.VmState) -> (result: DebugSession) {
+    return DebugSession {
+        vm: vm,
+        breakpoints: [blank_bp(); 16],
+        breakpoint_count: 0,
+        break_on_effect: false,
+        break_on_failure: false,
+        stop_reason: 0,
+        stop_detail: 0,
+        transition_digest: 14695981039346656037,
+        events_recorded: 0
+    };
+}
+
+fn add_breakpoint(sess: DebugSession, fn_idx: u64, blk_idx: u64, ip: u64) -> (result: DebugSession) {
+    if sess.breakpoint_count >= 16 { return sess; }
+    let bp: Breakpoint = Breakpoint { active: true, fn_index: fn_idx, block_index: blk_idx, ip: ip };
+    return DebugSession {
+        ..sess,
+        breakpoints: replace(sess.breakpoints, sess.breakpoint_count, bp),
+        breakpoint_count: sess.breakpoint_count +% 1
+    };
+}
+
+fn set_break_on_effect(sess: DebugSession, enabled: bool) -> (result: DebugSession) {
+    return DebugSession { ..sess, break_on_effect: enabled };
+}
+
+fn set_break_on_failure(sess: DebugSession, enabled: bool) -> (result: DebugSession) {
+    return DebugSession { ..sess, break_on_failure: enabled };
+}
+
+fn fold_transition(h: u64, v: u64) -> (result: u64) {
+    return (h ^ v) *% 1099511628211;
+}
+
+fn update_digest(sess: DebugSession, vm: engine.VmState) -> (result: u64) {
+    let top_idx: u64 = select(vm.frame_depth > 0, vm.frame_depth -% 1, 0);
+    let f: engine.VmFrame = vm.frames[top_idx];
+    let h1: u64 = fold_transition(sess.transition_digest, vm.usage.steps);
+    let h2: u64 = fold_transition(h1, f.fn_index);
+    let h3: u64 = fold_transition(h2, f.block_index);
+    let h4: u64 = fold_transition(h3, f.ip);
+    let h5: u64 = fold_transition(h4, vm.frame_depth);
+    return fold_transition(h5, vm.outcome.kind);
+}
+
+fn matching_breakpoint(sess: DebugSession, vm: engine.VmState) -> (result: u64) {
+    if vm.halted || vm.frame_depth == 0 { return 16; }
+    let f: engine.VmFrame = vm.frames[vm.frame_depth -% 1];
+    iterate i up_to 16 carrying hit: u64 = 16 {
+        if i >= sess.breakpoint_count || hit < 16 { return hit; }
+        let bp: Breakpoint = sess.breakpoints[i];
+        let matched: bool = bp.active
+            && bp.fn_index == f.fn_index
+            && bp.block_index == f.block_index
+            && bp.ip == f.ip;
+        next hit = select(matched, i, hit);
+    }
+    return hit;
+}
+
+// Execute one debugged step and record transition digest.
+fn debug_step_instruction(prog: bc.VmProgram, sess: DebugSession) -> (result: DebugSession) {
+    if sess.vm.halted {
+        return DebugSession { ..sess, stop_reason: 1, stop_detail: sess.vm.outcome.kind };
+    }
+    let prev_effects: u64 = sess.vm.effects.count;
+    let next_vm: engine.VmState = engine.step_once(prog, sess.vm);
+    let dig: u64 = update_digest(sess, next_vm);
+    let reason: u64 = select(
+        next_vm.halted,
+        select(sess.break_on_failure && next_vm.outcome.kind != 0, 5, 1),
+        select(sess.break_on_effect && next_vm.effects.count > prev_effects, 4, 2)
+    );
+    return DebugSession {
+        ..sess,
+        vm: next_vm,
+        stop_reason: reason,
+        stop_detail: next_vm.outcome.kind,
+        transition_digest: dig,
+        events_recorded: sess.events_recorded +% 1
+    };
+}
+
+fn continue_chunk_64(prog: bc.VmProgram, sess: DebugSession) -> (result: DebugSession) {
+    iterate i up_to 64 carrying cur: DebugSession = sess {
+        if cur.stop_reason != 0 || cur.vm.halted { return cur; }
+        let prev_effects: u64 = cur.vm.effects.count;
+        let next_vm: engine.VmState = engine.step_once(prog, cur.vm);
+        let dig: u64 = update_digest(cur, next_vm);
+        let bp_hit: u64 = matching_breakpoint(cur, next_vm);
+        let eff_hit: bool = cur.break_on_effect && next_vm.effects.count > prev_effects;
+        let fail_hit: bool = cur.break_on_failure && next_vm.halted && next_vm.outcome.kind != 0;
+        let stop_r: u64 = select(
+            fail_hit, 5,
+            select(next_vm.halted, 1,
+                select(eff_hit, 4,
+                    select(bp_hit < 16, 3, 0)))
+        );
+        let stop_d: u64 = select(bp_hit < 16, bp_hit, next_vm.outcome.kind);
+        next cur = DebugSession {
+            ..cur,
+            vm: next_vm,
+            stop_reason: stop_r,
+            stop_detail: stop_d,
+            transition_digest: dig,
+            events_recorded: cur.events_recorded +% 1
+        };
+    }
+    return cur;
+}
+
+// Resume execution until a breakpoint, effect/failure stop, or terminal outcome.
+fn debug_continue(prog: bc.VmProgram, sess: DebugSession) -> (result: DebugSession) {
+    let cleared: DebugSession = DebugSession { ..sess, stop_reason: 0, stop_detail: 0 };
+    iterate outer up_to 64 carrying cur: DebugSession = cleared {
+        if cur.stop_reason != 0 || cur.vm.halted { return cur; }
+        next cur = continue_chunk_64(prog, cur);
+    }
+    return cur;
+}
+
+// Explicitly terminate a live debugged execution with Outcome.Terminated.
+fn debug_terminate(sess: DebugSession, reason_code: u64) -> (result: DebugSession) {
+    let halted_vm: engine.VmState = engine.VmState {
+        ..sess.vm,
+        halted: true,
+        outcome: types.outcome_terminated(reason_code)
+    };
+    return DebugSession {
+        ..sess,
+        vm: halted_vm,
+        stop_reason: 6,
+        stop_detail: reason_code
+    };
+}
+
+// Inspect a live slot in a specific frame (0 = bottom/entry frame).
+fn inspect_slot(sess: DebugSession, frame_idx: u64, slot: u64) -> (result: SlotInspection) {
+    if frame_idx >= sess.vm.frame_depth || slot >= 64 {
+        return SlotInspection { valid: false, live: false, value: types.unit_value() };
+    }
+    let f: engine.VmFrame = sess.vm.frames[frame_idx];
+    return SlotInspection {
+        valid: true,
+        live: f.slot_live[slot],
+        value: f.slots[slot]
+    };
+}

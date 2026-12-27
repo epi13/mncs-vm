@@ -1,0 +1,124 @@
+mncs 0.19;
+
+// Canonical MNCS-native VM CLI command parser, runtime description, and dispatcher.
+//
+// Recognizes the canonical `mncs-vm` command surface:
+//   0 = help
+//   1 = run
+//   2 = run-bytes
+//   3 = batch
+//   4 = serve
+//   5 = describe
+//   6 = admit
+//   7 = debug
+//   8 = version
+//   9 = unknown (exit code 2)
+module mncs.vm.cli.v1;
+
+use mncs.vm.policy.v1 as policy;
+use mncs.vm.types.v1 as types;
+use mncs.vm.bytecode.v1 as bc;
+use mncs.vm.authority.v1 as cap;
+use mncs.vm.loader.v1 as loader;
+use mncs.vm.session.v1 as session;
+
+record CliCommand {
+    kind: u64,
+    exit_code: u64,
+    valid: bool
+}
+
+record RuntimeDescription {
+    vm_major: u64,
+    vm_minor: u64,
+    artifact_schema_version: u64,
+    ssa_min_minor: u64,
+    ssa_max_minor: u64,
+    native_mncs: bool,
+    modes_mask: u64
+}
+
+fn parse_command(cmd: [byte; up_to 32]) -> (result: CliCommand) {
+    let w_help: [byte; up_to 32] = [104, 101, 108, 112];
+    let w_run: [byte; up_to 32] = [114, 117, 110];
+    let w_run_bytes: [byte; up_to 32] = [114, 117, 110, 45, 98, 121, 116, 101, 115];
+    let w_batch: [byte; up_to 32] = [98, 97, 116, 99, 104];
+    let w_serve: [byte; up_to 32] = [115, 101, 114, 118, 101];
+    let w_describe: [byte; up_to 32] = [100, 101, 115, 99, 114, 105, 98, 101];
+    let w_admit: [byte; up_to 32] = [97, 100, 109, 105, 116];
+    let w_debug: [byte; up_to 32] = [100, 101, 98, 117, 103];
+    let w_version: [byte; up_to 32] = [118, 101, 114, 115, 105, 111, 110];
+
+    if cmd == w_help { return CliCommand { kind: 0, exit_code: 0, valid: true }; }
+    if cmd == w_run { return CliCommand { kind: 1, exit_code: 0, valid: true }; }
+    if cmd == w_run_bytes { return CliCommand { kind: 2, exit_code: 0, valid: true }; }
+    if cmd == w_batch { return CliCommand { kind: 3, exit_code: 0, valid: true }; }
+    if cmd == w_serve { return CliCommand { kind: 4, exit_code: 0, valid: true }; }
+    if cmd == w_describe { return CliCommand { kind: 5, exit_code: 0, valid: true }; }
+    if cmd == w_admit { return CliCommand { kind: 6, exit_code: 0, valid: true }; }
+    if cmd == w_debug { return CliCommand { kind: 7, exit_code: 0, valid: true }; }
+    if cmd == w_version { return CliCommand { kind: 8, exit_code: 0, valid: true }; }
+    return CliCommand { kind: 9, exit_code: 2, valid: false };
+}
+
+fn describe_runtime() -> (result: RuntimeDescription) {
+    // modes_mask bits: 1=run, 2=run-bytes, 4=batch, 8=serve, 16=debug, 32=admit
+    return RuntimeDescription {
+        vm_major: 0,
+        vm_minor: 1,
+        artifact_schema_version: 1,
+        ssa_min_minor: 5,
+        ssa_max_minor: 6,
+        native_mncs: true,
+        modes_mask: 63
+    };
+}
+
+// Top-level standalone native VM entry point for direct bytecode execution.
+// Compiled to a standalone native ELF via the Gen-10 compiler & C11 target.
+fn run_program(
+    prog: bc.VmProgram,
+    req: session.CallRequest,
+    caps: cap.CapabilityEnv,
+    providers: cap.ProviderTable
+) -> (result: session.ExecutionRecord) {
+    return session.run_call(prog, req, caps, providers);
+}
+
+// Direct raw-bytecode execution entry point for `mncs-alpine` and constrained
+// targets: verifies SHA-256 content identity, decodes `MNCSVM01` bytecode,
+// admits the program, resolves the callable, and executes deterministically.
+fn run_bytecode(
+    image: [byte; up_to 4096],
+    callable_hash: u64,
+    arg0: u64,
+    arg1: u64,
+    arg2: u64,
+    arg_count: u64
+) -> (result: session.ExecutionRecord) {
+    let dec: loader.DecodeResult = loader.decode_bytecode(image);
+    if !dec.ok {
+        return session.failed_record(false, dec.status, types.outcome_invalid_request(dec.status), [0; 32]);
+    }
+    let a0: types.VmValue = types.int_value(64, false, arg0);
+    let a1: types.VmValue = types.int_value(64, false, arg1);
+    let a2: types.VmValue = types.int_value(64, false, arg2);
+    let args0: [types.VmValue; up_to 16] = [];
+    let args1: [types.VmValue; up_to 16] = [a0];
+    let args2: [types.VmValue; up_to 16] = [a0, a1];
+    let args3: [types.VmValue; up_to 16] = [a0, a1, a2];
+    let args: [types.VmValue; up_to 16] = select(
+        arg_count == 0, args0,
+        select(arg_count == 1, args1,
+            select(arg_count == 2, args2, args3))
+    );
+    let req: session.CallRequest = session.CallRequest {
+        mode: 1,
+        target_hash: callable_hash,
+        type_args_hash: 0,
+        args: args,
+        has_envelope_override: false,
+        envelope_override: types.default_envelope()
+    };
+    return session.run_call(dec.program, req, cap.cap_env_empty(), cap.provider_table_empty());
+}

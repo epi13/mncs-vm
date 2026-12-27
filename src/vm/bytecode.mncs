@@ -1,0 +1,296 @@
+mncs 0.19;
+
+// Canonical MNCS-native dense-slot VM bytecode representation and structural verifier.
+//
+// Decouples VM execution semantics from JSON syntax. Both the native JSON/DAG
+// loader (`mncs.vm.dag.v1`) and native tests construct `VmProgram`, which is
+// structurally verified before execution so invalid targets, out-of-range slots,
+// or malformed callables fail closed at admission.
+module mncs.vm.bytecode.v1;
+
+use mncs.vm.types.v1 as types;
+
+// Instruction opcodes (aligned with mncs-compiler vm_emit.mncs):
+//  1 = Constant (int/byte in imm_u64, ty in result_ty)
+//  2 = ConstantBool (imm_bool)
+//  3 = Integer (op_code 1..10, intent 1..4, operand_bits, operand_signed, src0, src1)
+//  4 = IntegerCompare (op_code 1..6, operand_bits, operand_signed, src0, src1)
+//  5 = ByteCompare (op_code 1..6, src0, src1)
+//  6 = ByteBitwise (op_code 6..8, src0, src1)
+//  7 = ByteShift (op_code 9..10, src0, src1)
+//  8 = BooleanOp (op_code 11..13, src0, src1)
+//  9 = BooleanCompare (op_code 1..2, src0, src1)
+// 10 = BooleanNot (src0)
+// 11 = Convert (src0 -> result_ty)
+// 12 = Select (src0=cond, src1=then_val, src2=else_val)
+// 13 = Call (aux=callee_fn_idx, arg_start, arg_count)
+// 14 = SequenceLength (src0)
+// 15 = SequenceProject (src0=seq, src1=index)
+// 16 = RecordConstruct (aux=schema_id, arg_start, arg_count)
+// 17 = ViewConstruct (src0=seq, src1=start, src2=end, aux=max_len)
+// 18 = RecordProject (src0=record, aux=field_index)
+// 19 = SequenceConstruct (aux=elem_kind, aux2=bound_len, arg_start, arg_count)
+// 20 = FiniteConstruct (aux=schema_id, aux2=discriminant, arg_start, arg_count)
+// 21 = FinitePayloadProject (src0=finite, aux=expected_discriminant, aux2=field_index)
+// 22 = FiniteIsVariant (src0=finite, aux=expected_discriminant)
+// 23 = SequenceReplace (src0=seq, src1=index, src2=elem)
+// 24 = SequenceCopy (src0=dst, src1=dst_off, src2=src, aux=src_off_slot, aux2=len_slot)
+// 26 = FloatConstant (imm_f64)
+// 27 = Float (op_code 1..4, src0, src1)
+// 28 = FloatCompare (op_code 1..6, src0, src1)
+// 29 = FloatIntrinsic (op_code 1..3, src0)
+// 30 = ByteSequenceCompare (op_code 1..6, src0, src1)
+// 31 = HostCall (aux=capability_id, aux2=operation_id, arg_start, arg_count)
+// 32 = Effect (aux=capability_id, aux2=operation_id)
+// 33 = ViewNarrow (src0=view, aux=max_len)
+// 34 = BoundCheck (src0=value, aux=bound_limit)
+
+// Terminator kinds:
+// 0 = Return (term_arg0 = value slot, term_has_value)
+// 1 = Branch (term_target0 = block idx, term_arg_start, term_arg_count)
+// 2 = ConditionalBranch (term_cond = cond slot, term_target0 = then block,
+//     term_arg_start/count = then args, term_target1 = else block,
+//     term_else_arg_start/count = else args)
+// 3 = Failure (term_failure_code)
+
+record InstrDef {
+    opcode: u64,
+    dst: u64,
+    src0: u64,
+    src1: u64,
+    src2: u64,
+    op_code: u64,
+    intent: u64,
+    imm_u64: u64,
+    imm_bool: bool,
+    imm_f64: f64,
+    aux: u64,
+    aux2: u64,
+    arg_start: u64,
+    arg_count: u64,
+    result_ty: types.VmType
+}
+
+record BlockDef {
+    param_slot_start: u64,
+    param_count: u64,
+    instr_start: u64,
+    instr_count: u64,
+    term_kind: u64,
+    term_cond: u64,
+    term_has_value: bool,
+    term_target0: u64,
+    term_target1: u64,
+    term_arg_start: u64,
+    term_arg_count: u64,
+    term_else_arg_start: u64,
+    term_else_arg_count: u64,
+    term_failure_code: u64
+}
+
+record IterRegionDef {
+    header_block: u64,
+    max_iterations: u64,
+    parent_region: u64,
+    has_parent: bool
+}
+
+record FunctionDef {
+    entry_block: u64,
+    param_count: u64,
+    slot_count: u64,
+    block_start: u64,
+    block_count: u64,
+    iter_start: u64,
+    iter_count: u64
+}
+
+record CallableDef {
+    name_hash: u64,
+    fn_id_hash: u64,
+    fn_index: u64,
+    is_generic: bool,
+    type_args_hash: u64
+}
+
+record VmProgram {
+    artifact_id_valid: bool,
+    schema_valid: bool,
+    contract_valid: bool,
+    ssa_schema_valid: bool,
+    artifact_digest: [byte; 32],
+    envelope: types.ResourceEnvelope,
+    functions: [FunctionDef; 32],
+    function_count: u64,
+    blocks: [BlockDef; 128],
+    block_count: u64,
+    instrs: [InstrDef; 512],
+    instr_count: u64,
+    arg_slots: [u64; 512],
+    arg_slot_count: u64,
+    iters: [IterRegionDef; 32],
+    iter_count: u64,
+    callables: [CallableDef; 32],
+    callable_count: u64,
+    required_caps: [u64; 16],
+    required_cap_count: u64
+}
+
+// Structural admission verification result.
+// status:
+// 0 = admitted
+// 1 = malformed
+// 2 = unsupported_feature
+// 3 = unresolved_fact
+// 4 = incompatible_contract
+// 5 = identity_mismatch
+record VerifyResult {
+    ok: bool,
+    status: u64,
+    detail_code: u64
+}
+
+fn blank_type() -> (result: types.VmType) {
+    return types.VmType { kind: 0, bits: 0, signed: false, bound_kind: 0, bound_len: 0, schema_id: 0 };
+}
+
+fn blank_instr() -> (result: InstrDef) {
+    return InstrDef {
+        opcode: 0, dst: 0, src0: 0, src1: 0, src2: 0,
+        op_code: 0, intent: 0, imm_u64: 0, imm_bool: false, imm_f64: 0.0,
+        aux: 0, aux2: 0, arg_start: 0, arg_count: 0, result_ty: blank_type()
+    };
+}
+
+fn blank_block() -> (result: BlockDef) {
+    return BlockDef {
+        param_slot_start: 0, param_count: 0, instr_start: 0, instr_count: 0,
+        term_kind: 3, term_cond: 0, term_has_value: false,
+        term_target0: 0, term_target1: 0,
+        term_arg_start: 0, term_arg_count: 0,
+        term_else_arg_start: 0, term_else_arg_count: 0,
+        term_failure_code: 0
+    };
+}
+
+fn blank_iter() -> (result: IterRegionDef) {
+    return IterRegionDef { header_block: 0, max_iterations: 0, parent_region: 0, has_parent: false };
+}
+
+fn blank_function() -> (result: FunctionDef) {
+    return FunctionDef {
+        entry_block: 0, param_count: 0, slot_count: 0,
+        block_start: 0, block_count: 0, iter_start: 0, iter_count: 0
+    };
+}
+
+fn blank_callable() -> (result: CallableDef) {
+    return CallableDef { name_hash: 0, fn_id_hash: 0, fn_index: 0, is_generic: false, type_args_hash: 0 };
+}
+
+fn program_init() -> (result: VmProgram) {
+    return VmProgram {
+        artifact_id_valid: true,
+        schema_valid: true,
+        contract_valid: true,
+        ssa_schema_valid: true,
+        artifact_digest: [0; 32],
+        envelope: types.default_envelope(),
+        functions: [blank_function(); 32],
+        function_count: 0,
+        blocks: [blank_block(); 128],
+        block_count: 0,
+        instrs: [blank_instr(); 512],
+        instr_count: 0,
+        arg_slots: [0; 512],
+        arg_slot_count: 0,
+        iters: [blank_iter(); 32],
+        iter_count: 0,
+        callables: [blank_callable(); 32],
+        callable_count: 0,
+        required_caps: [0; 16],
+        required_cap_count: 0
+    };
+}
+
+fn verify_block(prog: VmProgram, blk_idx: u64, slot_count: u64) -> (result: VerifyResult) {
+    let blk: BlockDef = prog.blocks[blk_idx];
+    if blk.instr_start +% blk.instr_count > prog.instr_count {
+        return VerifyResult { ok: false, status: 1, detail_code: 10 };
+    }
+    if blk.param_slot_start +% blk.param_count > slot_count {
+        return VerifyResult { ok: false, status: 1, detail_code: 11 };
+    }
+    if blk.term_kind > 3 {
+        return VerifyResult { ok: false, status: 2, detail_code: 12 };
+    }
+    if blk.term_kind == 1 {
+        if blk.term_target0 >= prog.block_count {
+            return VerifyResult { ok: false, status: 3, detail_code: 13 };
+        }
+        if blk.term_arg_start +% blk.term_arg_count > prog.arg_slot_count {
+            return VerifyResult { ok: false, status: 1, detail_code: 14 };
+        }
+    }
+    if blk.term_kind == 2 {
+        if blk.term_target0 >= prog.block_count || blk.term_target1 >= prog.block_count {
+            return VerifyResult { ok: false, status: 3, detail_code: 15 };
+        }
+        if blk.term_arg_start +% blk.term_arg_count > prog.arg_slot_count
+            || blk.term_else_arg_start +% blk.term_else_arg_count > prog.arg_slot_count {
+            return VerifyResult { ok: false, status: 1, detail_code: 16 };
+        }
+    }
+    return VerifyResult { ok: true, status: 0, detail_code: 0 };
+}
+
+fn verify_program(prog: VmProgram) -> (result: VerifyResult) {
+    // Refusal precedence matches canonical admission contract:
+    // 1. artifact schema, 2. identity, 3. vm contract, 4. ssa schema, 5. structural facts
+    if !prog.schema_valid { return VerifyResult { ok: false, status: 4, detail_code: 1 }; }
+    if !prog.artifact_id_valid { return VerifyResult { ok: false, status: 5, detail_code: 2 }; }
+    if !prog.contract_valid { return VerifyResult { ok: false, status: 4, detail_code: 3 }; }
+    if !prog.ssa_schema_valid { return VerifyResult { ok: false, status: 2, detail_code: 4 }; }
+    if prog.function_count == 0 || prog.function_count > 32 {
+        return VerifyResult { ok: false, status: 1, detail_code: 5 };
+    }
+    if prog.block_count > 128 || prog.instr_count > 512 || prog.arg_slot_count > 512 {
+        return VerifyResult { ok: false, status: 1, detail_code: 6 };
+    }
+
+    // Verify callables resolve to valid functions.
+    iterate ci up_to 32 carrying c_res: VerifyResult = VerifyResult { ok: true, status: 0, detail_code: 0 } {
+        if ci >= prog.callable_count || !c_res.ok { return c_res; }
+        let c: CallableDef = prog.callables[ci];
+        let bad: bool = c.fn_index >= prog.function_count;
+        next c_res = VerifyResult {
+            ok: !bad,
+            status: select(bad, 3, 0),
+            detail_code: select(bad, 7, 0)
+        };
+    }
+    if !c_res.ok { return c_res; }
+
+    // Verify functions and their entry blocks.
+    iterate fi up_to 32 carrying f_res: VerifyResult = VerifyResult { ok: true, status: 0, detail_code: 0 } {
+        if fi >= prog.function_count || !f_res.ok { return f_res; }
+        let f: FunctionDef = prog.functions[fi];
+        let bad_entry: bool = f.entry_block >= prog.block_count
+            || f.block_start +% f.block_count > prog.block_count
+            || f.slot_count > 64
+            || f.param_count > f.slot_count;
+        next f_res = VerifyResult {
+            ok: !bad_entry,
+            status: select(bad_entry, 1, 0),
+            detail_code: select(bad_entry, 8, 0)
+        };
+    }
+    if !f_res.ok { return f_res; }
+
+    // Verify blocks.
+    iterate bi up_to 128 carrying b_res: VerifyResult = VerifyResult { ok: true, status: 0, detail_code: 0 } {
+        if bi >= prog.block_count || !b_res.ok { return b_res; }
+        next b_res = verify_block(prog, bi, 64);
+    }
+    return b_res;
+}

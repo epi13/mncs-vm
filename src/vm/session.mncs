@@ -1,0 +1,229 @@
+mncs 0.19;
+
+// Canonical MNCS-native VM session, admission, digesting, and batch execution.
+//
+// Composes `policy`, `bytecode`, `authority`, `engine`, and `dag` into the
+// canonical session lifecycle:
+// 1. Admit & verify program (refusing invalid schema/identity/contract/CFG).
+// 2. Resolve callable target uniquely (by function ID, module::name, or generic).
+// 3. Tighten resource envelope against artifact bounds.
+// 4. Execute deterministically and compute canonical SHA-256 return/effects digests.
+// 5. Reduce batch runs through `mncs.vm.policy.v1::batch_summary_step`.
+module mncs.vm.session.v1;
+
+use mncs.std.sha256.v1 as sha256;
+use mncs.vm.policy.v1 as policy;
+use mncs.vm.types.v1 as types;
+use mncs.vm.bytecode.v1 as bc;
+use mncs.vm.authority.v1 as cap;
+use mncs.vm.engine.v1 as engine;
+use mncs.vm.dag.v1 as dag;
+
+record CallRequest {
+    // mode: 0 = by fn_id_hash, 1 = by name_hash, 2 = by generic (name_hash + type_args_hash)
+    mode: u64,
+    target_hash: u64,
+    type_args_hash: u64,
+    args: [types.VmValue; up_to 16],
+    has_envelope_override: bool,
+    envelope_override: types.ResourceEnvelope
+}
+
+record ExecutionRecord {
+    admitted: bool,
+    admission_status: u64,
+    outcome: types.VmOutcome,
+    returned: types.VmValue,
+    has_returned: bool,
+    usage: types.ResourceUsage,
+    effects_count: u64,
+    artifact_digest: [byte; 32],
+    return_digest: [byte; 32],
+    effects_digest: [byte; 32],
+    resolved_fn: u64
+}
+
+record BatchResult {
+    summary: policy.BatchSummary,
+    last_record: ExecutionRecord
+}
+
+fn fnv1a_bytes(data: [byte; up_to 256]) -> (result: u64) {
+    iterate i over data carrying h: u64 = 14695981039346656037 {
+        next h = (h ^ (data[i] as u64)) *% 1099511628211;
+    }
+    return h;
+}
+
+fn tighten_envelope(declared: types.ResourceEnvelope, ov: types.ResourceEnvelope) -> (result: types.ResourceEnvelope) {
+    return types.ResourceEnvelope {
+        steps_limit: policy.tighter(declared.steps_limit, ov.steps_limit),
+        call_depth_limit: policy.tighter(declared.call_depth_limit, ov.call_depth_limit),
+        memory_cells_limit: policy.tighter(declared.memory_cells_limit, ov.memory_cells_limit),
+        effects_limit: policy.tighter(declared.effects_limit, ov.effects_limit),
+        iterations_limit: policy.tighter(declared.iterations_limit, ov.iterations_limit)
+    };
+}
+
+fn resolve_callable(prog: bc.VmProgram, req: CallRequest) -> (result: policy.CallResolutionDecision) {
+    let init_r: policy.CallResolutionState = policy.call_resolution_init();
+    iterate i up_to 32 carrying st: policy.CallResolutionState = init_r {
+        if i >= prog.callable_count { return policy.call_resolution_finish(st); }
+        let c: bc.CallableDef = prog.callables[i];
+        let m0: bool = c.fn_id_hash == req.target_hash;
+        let m1: bool = !c.is_generic && c.name_hash == req.target_hash;
+        let m2: bool = c.is_generic && c.name_hash == req.target_hash && c.type_args_hash == req.type_args_hash;
+        let matched: bool = select(req.mode == 0, m0, select(req.mode == 1, m1, m2));
+        next st = policy.call_resolution_step(st, matched, c.fn_index);
+    }
+    return policy.call_resolution_finish(st);
+}
+
+fn u64_to_le_bytes(v: u64) -> (result: [byte; 8]) {
+    return [
+        (v & 255) as byte,
+        ((v >> 8) & 255) as byte,
+        ((v >> 16) & 255) as byte,
+        ((v >> 24) & 255) as byte,
+        ((v >> 32) & 255) as byte,
+        ((v >> 40) & 255) as byte,
+        ((v >> 48) & 255) as byte,
+        ((v >> 56) & 255) as byte
+    ];
+}
+
+fn empty_sha256() -> (result: [byte; 32]) {
+    // SHA-256("") = e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+    return [
+        227, 176, 196, 66, 152, 252, 28, 20, 154, 251, 244, 200, 153, 111, 185, 36,
+        39, 174, 65, 228, 100, 155, 147, 76, 164, 149, 153, 27, 120, 82, 184, 85
+    ];
+}
+
+fn digest_value(val: types.VmValue, has_val: bool) -> (result: [byte; 32]) {
+    if !has_val {
+        return empty_sha256();
+    }
+    let k: [byte; 8] = u64_to_le_bytes(val.kind);
+    let sc: [byte; 8] = u64_to_le_bytes(val.scalar);
+    let ax: [byte; 8] = u64_to_le_bytes(val.aux);
+    let pl: [byte; 8] = u64_to_le_bytes(val.pool_len);
+    let buf: [byte; 32] = [
+        k[0], k[1], k[2], k[3], k[4], k[5], k[6], k[7],
+        sc[0], sc[1], sc[2], sc[3], sc[4], sc[5], sc[6], sc[7],
+        ax[0], ax[1], ax[2], ax[3], ax[4], ax[5], ax[6], ax[7],
+        pl[0], pl[1], pl[2], pl[3], pl[4], pl[5], pl[6], pl[7]
+    ];
+    let s0: sha256.DigestState = sha256.init();
+    let k_rc: [u32; 64] = sha256.standard_round_constants();
+    return sha256.finalize(sha256.update(s0, buf, 32, k_rc), k_rc);
+}
+
+fn digest_effects(log: cap.EffectLog) -> (result: [byte; 32]) {
+    if log.count == 0 {
+        return empty_sha256();
+    }
+    let s0: sha256.DigestState = sha256.init();
+    let k_rc: [u32; 64] = sha256.standard_round_constants();
+    iterate i up_to 64 carrying st: sha256.DigestState = s0 {
+        if i >= log.count { return sha256.finalize(st, k_rc); }
+        let e: cap.EffectObservation = log.entries[i];
+        let c: [byte; 8] = u64_to_le_bytes(e.cap_id);
+        let o: [byte; 8] = u64_to_le_bytes(e.op_id);
+        let flags: u64 = select(e.authorized, 1, 0) | select(e.succeeded, 2, 0);
+        let f: [byte; 8] = u64_to_le_bytes(flags);
+        let rec_buf: [byte; 24] = [
+            c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7],
+            o[0], o[1], o[2], o[3], o[4], o[5], o[6], o[7],
+            f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7]
+        ];
+        next st = sha256.update(st, rec_buf, 24, k_rc);
+    }
+    return sha256.finalize(st, k_rc);
+}
+
+fn failed_record(
+    admitted: bool,
+    admission_status: u64,
+    outcome: types.VmOutcome,
+    art_digest: [byte; 32]
+) -> (result: ExecutionRecord) {
+    return ExecutionRecord {
+        admitted: admitted,
+        admission_status: admission_status,
+        outcome: outcome,
+        returned: types.unit_value(),
+        has_returned: false,
+        usage: types.usage_init(),
+        effects_count: 0,
+        artifact_digest: art_digest,
+        return_digest: [0; 32],
+        effects_digest: [0; 32],
+        resolved_fn: 0
+    };
+}
+
+// Admit, resolve, execute, and produce a canonical digest-bearing ExecutionRecord.
+fn run_call(
+    prog: bc.VmProgram,
+    req: CallRequest,
+    caps: cap.CapabilityEnv,
+    providers: cap.ProviderTable
+) -> (result: ExecutionRecord) {
+    let ver: bc.VerifyResult = bc.verify_program(prog);
+    if !ver.ok {
+        return failed_record(false, ver.status, types.outcome_invalid_request(ver.detail_code), prog.artifact_digest);
+    }
+    let dec: policy.CallResolutionDecision = resolve_callable(prog, req);
+    if dec.status != 0 {
+        return failed_record(true, 0, types.outcome_invalid_request(dec.status +% 10), prog.artifact_digest);
+    }
+    let eff_env: types.ResourceEnvelope = select(
+        req.has_envelope_override,
+        tighten_envelope(prog.envelope, req.envelope_override),
+        prog.envelope
+    );
+    let st0: engine.VmState = engine.init_state(prog, dec.index, req.args, eff_env, caps, providers);
+    let done: engine.VmState = engine.execute(prog, st0);
+    return ExecutionRecord {
+        admitted: true,
+        admission_status: 0,
+        outcome: done.outcome,
+        returned: done.returned,
+        has_returned: done.has_returned,
+        usage: done.usage,
+        effects_count: done.effects.count,
+        artifact_digest: prog.artifact_digest,
+        return_digest: digest_value(done.returned, done.has_returned),
+        effects_digest: digest_effects(done.effects),
+        resolved_fn: dec.index
+    };
+}
+
+// Execute a bounded batch of requests against one admitted program and fold
+// all observations through the canonical native batch summary reducer.
+fn run_batch(
+    prog: bc.VmProgram,
+    reqs: [CallRequest; up_to 16],
+    caps: cap.CapabilityEnv,
+    providers: cap.ProviderTable
+) -> (result: BatchResult) {
+    let empty_rec: ExecutionRecord = failed_record(false, 0, types.outcome_completed(), prog.artifact_digest);
+    let init_b: BatchResult = BatchResult {
+        summary: policy.batch_summary_init(),
+        last_record: empty_rec
+    };
+    iterate i over reqs carrying cur: BatchResult = init_b {
+        let rec: ExecutionRecord = run_call(prog, reqs[i], caps, providers);
+        let next_sum: policy.BatchSummary = policy.batch_summary_step(
+            cur.summary,
+            rec.outcome.kind,
+            rec.usage.steps,
+            rec.usage.max_memory_cells,
+            rec.usage.effects,
+            rec.usage.max_call_depth
+        );
+        next cur = BatchResult { summary: next_sum, last_record: rec };
+    }
+    return cur;
+}

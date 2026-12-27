@@ -1,0 +1,188 @@
+mncs 0.19;
+
+module mncs.vm.tests.engine;
+
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.vm.types.v1 as types;
+use mncs.vm.bytecode.v1 as bc;
+use mncs.vm.authority.v1 as cap;
+use mncs.vm.engine.v1 as engine;
+
+fn u64_ty() -> (result: types.VmType) {
+    return types.VmType { kind: 3, bits: 64, signed: false, bound_kind: 0, bound_len: 0, schema_id: 0 };
+}
+
+// Build a two-function program:
+// fn 0 (add3(x, y, z)): calls fn 1 (add2(x, y)), then adds z, returns result.
+// fn 1 (add2(a, b)): returns a + b.
+fn build_add3_program() -> (result: bc.VmProgram) {
+    let p0: bc.VmProgram = bc.program_init();
+    let bi: bc.InstrDef = bc.blank_instr();
+    let bb: bc.BlockDef = bc.blank_block();
+    let bf: bc.FunctionDef = bc.blank_function();
+
+    // arg_slots: [0, 1] for call add2(slot 0, slot 1)
+    let args1: [u64; 512] = replace(p0.arg_slots, 0, 0);
+    let args2: [u64; 512] = replace(args1, 1, 1);
+
+    // fn 0, block 0:
+    //   inst 0: dst=3 = Call(fn 1, args[0..2])
+    //   inst 1: dst=4 = Integer Add(slot 3, slot 2)
+    //   term: Return slot 4
+    let i0: bc.InstrDef = bc.InstrDef { ..bi, opcode: 13, dst: 3, aux: 1, arg_start: 0, arg_count: 2 };
+    let i1: bc.InstrDef = bc.InstrDef { ..bi, opcode: 3, dst: 4, src0: 3, src1: 2, op_code: 1, intent: 1, result_ty: u64_ty() };
+    // fn 1, block 1:
+    //   inst 2: dst=2 = Integer Add(slot 0, slot 1)
+    //   term: Return slot 2
+    let i2: bc.InstrDef = bc.InstrDef { ..bi, opcode: 3, dst: 2, src0: 0, src1: 1, op_code: 1, intent: 1, result_ty: u64_ty() };
+
+    let ins1: [bc.InstrDef; 512] = replace(p0.instrs, 0, i0);
+    let ins2: [bc.InstrDef; 512] = replace(ins1, 1, i1);
+    let ins3: [bc.InstrDef; 512] = replace(ins2, 2, i2);
+
+    let b0: bc.BlockDef = bc.BlockDef { ..bb, param_slot_start: 0, param_count: 3, instr_start: 0, instr_count: 2, term_kind: 0, term_cond: 4, term_has_value: true };
+    let b1: bc.BlockDef = bc.BlockDef { ..bb, param_slot_start: 0, param_count: 2, instr_start: 2, instr_count: 1, term_kind: 0, term_cond: 2, term_has_value: true };
+    let blks1: [bc.BlockDef; 128] = replace(p0.blocks, 0, b0);
+    let blks2: [bc.BlockDef; 128] = replace(blks1, 1, b1);
+
+    let f0: bc.FunctionDef = bc.FunctionDef { ..bf, entry_block: 0, param_count: 3, slot_count: 5, block_start: 0, block_count: 1 };
+    let f1: bc.FunctionDef = bc.FunctionDef { ..bf, entry_block: 1, param_count: 2, slot_count: 3, block_start: 1, block_count: 1 };
+    let fns1: [bc.FunctionDef; 32] = replace(p0.functions, 0, f0);
+    let fns2: [bc.FunctionDef; 32] = replace(fns1, 1, f1);
+
+    return bc.VmProgram {
+        ..p0,
+        functions: fns2, function_count: 2,
+        blocks: blks2, block_count: 2,
+        instrs: ins3, instr_count: 3,
+        arg_slots: args2, arg_slot_count: 2
+    };
+}
+
+test call_and_arithmetic_execution() -> (result: TestResult) {
+    let prog: bc.VmProgram = build_add3_program();
+    let ver: bc.VerifyResult = bc.verify_program(prog);
+    let args: [types.VmValue; up_to 16] = [
+        types.int_value(64, false, 10),
+        types.int_value(64, false, 20),
+        types.int_value(64, false, 12)
+    ];
+    let st0: engine.VmState = engine.init_state(prog, 0, args, types.default_envelope(), cap.cap_env_empty(), cap.provider_table_empty());
+    let done: engine.VmState = engine.execute(prog, st0);
+    // Steps: Call(1) + Add(1) + Return(1) + Add(1) + Return(1) = 5 steps; max_call_depth = 2
+    return from_assertion(equals_bool(
+        true,
+        ver.ok && done.halted && done.outcome.kind == 0
+            && done.has_returned && done.returned.scalar == 42
+            && done.usage.steps == 5 && done.usage.max_call_depth == 2
+            && done.usage.call_depth == 0,
+        20201
+    ));
+}
+
+test resource_budget_exhaustion() -> (result: TestResult) {
+    let prog: bc.VmProgram = build_add3_program();
+    let args: [types.VmValue; up_to 16] = [
+        types.int_value(64, false, 1),
+        types.int_value(64, false, 2),
+        types.int_value(64, false, 3)
+    ];
+    // Steps limit = 3 -> fails with BudgetExhausted (kind 6, dim 0)
+    let env_steps: types.ResourceEnvelope = types.ResourceEnvelope { ..types.default_envelope(), steps_limit: 3 };
+    let st_s: engine.VmState = engine.execute(prog, engine.init_state(prog, 0, args, env_steps, cap.cap_env_empty(), cap.provider_table_empty()));
+
+    // Call depth limit = 1 -> fails on Call into add2 with BudgetExhausted (kind 6, dim 1)
+    let env_depth: types.ResourceEnvelope = types.ResourceEnvelope { ..types.default_envelope(), call_depth_limit: 1 };
+    let st_d: engine.VmState = engine.execute(prog, engine.init_state(prog, 0, args, env_depth, cap.cap_env_empty(), cap.provider_table_empty()));
+
+    return from_assertion(equals_bool(
+        true,
+        st_s.halted && st_s.outcome.kind == 6 && st_s.outcome.detail_code == 0
+            && st_d.halted && st_d.outcome.kind == 6 && st_d.outcome.detail_code == 1,
+        20202
+    ));
+}
+
+test capability_enforcement_and_provider_dispatch() -> (result: TestResult) {
+    let p0: bc.VmProgram = bc.program_init();
+    let bi: bc.InstrDef = bc.blank_instr();
+    let bb: bc.BlockDef = bc.blank_block();
+    let bf: bc.FunctionDef = bc.blank_function();
+
+    // inst 0: HostCall cap_id=7, op_id=1 -> dst=0
+    let i0: bc.InstrDef = bc.InstrDef { ..bi, opcode: 31, dst: 0, aux: 7, aux2: 1, arg_start: 0, arg_count: 0 };
+    let b0: bc.BlockDef = bc.BlockDef { ..bb, param_slot_start: 0, param_count: 0, instr_start: 0, instr_count: 1, term_kind: 0, term_cond: 0, term_has_value: true };
+    let f0: bc.FunctionDef = bc.FunctionDef { ..bf, entry_block: 0, param_count: 0, slot_count: 2, block_start: 0, block_count: 1 };
+    let prog: bc.VmProgram = bc.VmProgram {
+        ..p0,
+        functions: replace(p0.functions, 0, f0), function_count: 1,
+        blocks: replace(p0.blocks, 0, b0), block_count: 1,
+        instrs: replace(p0.instrs, 0, i0), instr_count: 1
+    };
+    let no_args: [types.VmValue; up_to 16] = [];
+
+    // 1. Denied when capability 7 not granted
+    let r_deny: engine.VmState = engine.execute(prog, engine.init_state(prog, 0, no_args, types.default_envelope(), cap.cap_env_empty(), cap.provider_table_empty()));
+
+    // 2. Authorized + const provider returns 99
+    let caps: cap.CapabilityEnv = cap.cap_env_grant(cap.cap_env_empty(), 7);
+    let prov: cap.ProviderTable = cap.provider_bind_const(cap.provider_table_empty(), 7, 1, types.int_value(64, false, 99));
+    let r_ok: engine.VmState = engine.execute(prog, engine.init_state(prog, 0, no_args, types.default_envelope(), caps, prov));
+
+    // 3. Authorized + failing provider returns ProviderFailure (kind 7)
+    let prov_fail: cap.ProviderTable = cap.provider_bind_failure(cap.provider_table_empty(), 7, 1, 55);
+    let r_fail: engine.VmState = engine.execute(prog, engine.init_state(prog, 0, no_args, types.default_envelope(), caps, prov_fail));
+
+    return from_assertion(equals_bool(
+        true,
+        r_deny.outcome.kind == 3 && r_deny.effects.count == 1 && !r_deny.effects.entries[0].authorized
+            && r_ok.outcome.kind == 0 && r_ok.returned.scalar == 99 && r_ok.usage.effects == 1
+            && r_ok.effects.count == 1 && r_ok.effects.entries[0].succeeded
+            && r_fail.outcome.kind == 7 && r_fail.outcome.detail_code == 55,
+        20203
+    ));
+}
+
+test aggregates_sequences_and_bounded_loop() -> (result: TestResult) {
+    // Program: builds sequence [10, 20, 30], replaces index 1 with 99, slices [1..3],
+    // reads index 0 of slice -> 99.
+    let p0: bc.VmProgram = bc.program_init();
+    let bi: bc.InstrDef = bc.blank_instr();
+    let bb: bc.BlockDef = bc.blank_block();
+    let bf: bc.FunctionDef = bc.blank_function();
+
+    let a1: [u64; 512] = replace(p0.arg_slots, 0, 0);
+    let a2: [u64; 512] = replace(a1, 1, 1);
+    let a3: [u64; 512] = replace(a2, 2, 2);
+
+    let ins0: [bc.InstrDef; 512] = replace(p0.instrs, 0, bc.InstrDef { ..bi, opcode: 1, dst: 0, imm_u64: 10, result_ty: u64_ty() });
+    let ins1: [bc.InstrDef; 512] = replace(ins0, 1, bc.InstrDef { ..bi, opcode: 1, dst: 1, imm_u64: 20, result_ty: u64_ty() });
+    let ins2: [bc.InstrDef; 512] = replace(ins1, 2, bc.InstrDef { ..bi, opcode: 1, dst: 2, imm_u64: 30, result_ty: u64_ty() });
+    let ins3: [bc.InstrDef; 512] = replace(ins2, 3, bc.InstrDef { ..bi, opcode: 19, dst: 3, aux: 3, aux2: 3, arg_start: 0, arg_count: 3 });
+    let ins4: [bc.InstrDef; 512] = replace(ins3, 4, bc.InstrDef { ..bi, opcode: 1, dst: 4, imm_u64: 1, result_ty: u64_ty() });
+    let ins5: [bc.InstrDef; 512] = replace(ins4, 5, bc.InstrDef { ..bi, opcode: 1, dst: 5, imm_u64: 99, result_ty: u64_ty() });
+    let ins6: [bc.InstrDef; 512] = replace(ins5, 6, bc.InstrDef { ..bi, opcode: 23, dst: 6, src0: 3, src1: 4, src2: 5 });
+    let ins7: [bc.InstrDef; 512] = replace(ins6, 7, bc.InstrDef { ..bi, opcode: 1, dst: 7, imm_u64: 3, result_ty: u64_ty() });
+    let ins8: [bc.InstrDef; 512] = replace(ins7, 8, bc.InstrDef { ..bi, opcode: 17, dst: 8, src0: 6, src1: 4, src2: 7, aux: 3 });
+    let ins9: [bc.InstrDef; 512] = replace(ins8, 9, bc.InstrDef { ..bi, opcode: 1, dst: 9, imm_u64: 0, result_ty: u64_ty() });
+    let ins10: [bc.InstrDef; 512] = replace(ins9, 10, bc.InstrDef { ..bi, opcode: 15, dst: 10, src0: 8, src1: 9 });
+
+    let b0: bc.BlockDef = bc.BlockDef { ..bb, param_slot_start: 0, param_count: 0, instr_start: 0, instr_count: 11, term_kind: 0, term_cond: 10, term_has_value: true };
+    let f0: bc.FunctionDef = bc.FunctionDef { ..bf, entry_block: 0, param_count: 0, slot_count: 12, block_start: 0, block_count: 1 };
+    let prog: bc.VmProgram = bc.VmProgram {
+        ..p0,
+        functions: replace(p0.functions, 0, f0), function_count: 1,
+        blocks: replace(p0.blocks, 0, b0), block_count: 1,
+        instrs: ins10, instr_count: 11,
+        arg_slots: a3, arg_slot_count: 3
+    };
+    let no_args: [types.VmValue; up_to 16] = [];
+    let done: engine.VmState = engine.execute(prog, engine.init_state(prog, 0, no_args, types.default_envelope(), cap.cap_env_empty(), cap.provider_table_empty()));
+
+    return from_assertion(equals_bool(
+        true,
+        done.halted && done.outcome.kind == 0 && done.returned.scalar == 99,
+        20204
+    ));
+}

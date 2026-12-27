@@ -1,0 +1,66 @@
+mncs 0.19;
+
+module mncs.vm.tests.policy;
+
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.vm.policy.v1 as policy;
+
+test schema_and_contract_classification() -> (result: TestResult) {
+    let ok_art: u64 = policy.classify_artifact_schema([109, 110, 99, 115, 46, 118, 109, 46, 97, 114, 116, 105, 102, 97, 99, 116, 47, 49]);
+    let bad_art: u64 = policy.classify_artifact_schema([109, 110, 99, 115, 46, 118, 109, 46, 97, 114, 116, 105, 102, 97, 99, 116, 47, 50]);
+    let ok_vm: u64 = policy.classify_vm_contract([109, 110, 99, 115, 46, 118, 109, 47, 48, 46, 49]);
+    let bad_vm: u64 = policy.classify_vm_contract([109, 110, 99, 115, 46, 118, 109, 47, 48, 46, 50]);
+    let ok_ssa5: u64 = policy.classify_ssa_schema([48, 46, 53]);
+    let ok_ssa6: u64 = policy.classify_ssa_schema([48, 46, 54]);
+    let bad_ssa: u64 = policy.classify_ssa_schema([48, 46, 55]);
+    return from_assertion(equals_bool(
+        true,
+        ok_art == 0 && bad_art == 1 && ok_vm == 0 && bad_vm == 1
+            && ok_ssa5 == 0 && ok_ssa6 == 0 && bad_ssa == 1,
+        20001
+    ));
+}
+
+test envelope_tightening_and_duplicate_rejection() -> (result: TestResult) {
+    let steps_name: [byte; up_to 64] = [115, 116, 101, 112, 115];
+    let depth_name: [byte; up_to 64] = [99, 97, 108, 108, 95, 100, 101, 112, 116, 104];
+    let unknown_name: [byte; up_to 64] = [119, 97, 108, 108, 95, 116, 105, 109, 101];
+    let s0: policy.EnvelopePolicy = policy.envelope_init();
+    let s1: policy.EnvelopePolicy = policy.apply_declared_bound(s0, steps_name, 5000);
+    let s2: policy.EnvelopePolicy = policy.apply_override_bound(s1, steps_name, 10000);
+    let s3: policy.EnvelopePolicy = policy.apply_override_bound(s1, steps_name, 1000);
+    let dup: policy.EnvelopePolicy = policy.apply_declared_bound(s1, steps_name, 2000);
+    let unk: policy.EnvelopePolicy = policy.apply_declared_bound(s1, unknown_name, 10);
+    let s4: policy.EnvelopePolicy = policy.apply_override_bound(s1, depth_name, 64);
+    return from_assertion(equals_bool(
+        true,
+        s1.status == 0 && s2.steps == 5000 && s3.steps == 1000
+            && dup.status == 2 && unk.status == 1 && s4.call_depth == 64,
+        20002
+    ));
+}
+
+test call_resolution_and_batch_summary() -> (result: TestResult) {
+    let r0: policy.CallResolutionState = policy.call_resolution_init();
+    let r1: policy.CallResolutionState = policy.call_resolution_step(r0, true, 3);
+    let r_dup: policy.CallResolutionState = policy.call_resolution_step(r1, true, 4);
+    let d_none: policy.CallResolutionDecision = policy.call_resolution_finish(r0);
+    let d_ok: policy.CallResolutionDecision = policy.call_resolution_finish(r1);
+    let d_amb: policy.CallResolutionDecision = policy.call_resolution_finish(r_dup);
+
+    let b0: policy.BatchSummary = policy.batch_summary_init();
+    let b1: policy.BatchSummary = policy.batch_summary_step(b0, 0, 120, 50, 0, 2);
+    let b2: policy.BatchSummary = policy.batch_summary_step(b1, 6, 500, 90, 1, 4);
+    let b3: policy.BatchSummary = policy.batch_summary_step(b2, 10, 10, 10, 0, 1);
+
+    return from_assertion(equals_bool(
+        true,
+        d_none.status == 1 && d_ok.status == 0 && d_ok.index == 3 && d_amb.status == 2
+            && b2.valid && b2.calls == 2 && b2.completed == 1 && b2.budget_exhausted == 1
+            && b2.steps_total == 620 && b2.steps_max == 500 && b2.memory_cells_max == 90
+            && b2.effects_total == 1 && b2.call_depth_max == 4
+            && !b3.valid && b3.unrecognized_outcomes == 1,
+        20003
+    ));
+}

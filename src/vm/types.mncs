@@ -1,0 +1,325 @@
+mncs 0.19;
+
+// Canonical MNCS-native VM runtime value, type, outcome, and resource model.
+//
+// Values live in a flat, deterministic ValuePool arena with exact cell
+// accounting so composite records, finite variants, sequences, and views
+// execute without host heap allocation or recursive host pointers.
+module mncs.vm.types.v1;
+
+// Value / Type kind tags:
+// 0 = Unit
+// 1 = Bool
+// 2 = Byte
+// 3 = Int (bits 1..64, signed)
+// 4 = Float64
+// 5 = Record (schema_id in aux, field values in pool[pool_offset..pool_offset+pool_len])
+// 6 = Finite (discriminant in aux, schema_id in aux2, payload values in pool)
+// 7 = Sequence (bound_len in aux2, element kind in aux, elements in pool)
+// 8 = View (view_max_len in aux2, element kind in aux, elements in pool)
+
+record VmType {
+    kind: u64,
+    bits: u64,
+    signed: bool,
+    bound_kind: u64,
+    bound_len: u64,
+    schema_id: u64
+}
+
+record VmValue {
+    kind: u64,
+    bits: u64,
+    signed: bool,
+    scalar: u64,
+    float_val: f64,
+    aux: u64,
+    aux2: u64,
+    pool_offset: u64,
+    pool_len: u64,
+    cells: u64
+}
+
+// Flat value arena for composite fields and sequence/view elements.
+// Bounded at 4096 entries per pool (matching Gen-10 sequence capacity).
+record ValuePool {
+    items: [VmValue; 4096],
+    len: u64
+}
+
+record PoolAllocResult {
+    pool: ValuePool,
+    offset: u64,
+    ok: bool
+}
+
+// Structured execution outcome.
+// kind matches mncs.vm.policy.v1 outcome_code:
+// 0 = completed
+// 1 = program_failure
+// 2 = trap
+// 3 = capability_denied
+// 4 = unsupported
+// 5 = invalid_request
+// 6 = budget_exhausted (detail_code = dimension_code 0..4)
+// 7 = provider_failure
+// 8 = host_failure
+// 9 = terminated
+record VmOutcome {
+    kind: u64,
+    code: u64,
+    detail_code: u64
+}
+
+record ResourceEnvelope {
+    steps_limit: u64,
+    call_depth_limit: u64,
+    memory_cells_limit: u64,
+    effects_limit: u64,
+    iterations_limit: u64
+}
+
+record ResourceUsage {
+    steps: u64,
+    call_depth: u64,
+    max_call_depth: u64,
+    memory_cells: u64,
+    max_memory_cells: u64,
+    effects: u64,
+    iterations: u64
+}
+
+record MeterResult {
+    usage: ResourceUsage,
+    ok: bool,
+    outcome: VmOutcome
+}
+
+fn unit_value() -> (result: VmValue) {
+    return VmValue {
+        kind: 0, bits: 0, signed: false, scalar: 0, float_val: 0.0,
+        aux: 0, aux2: 0, pool_offset: 0, pool_len: 0, cells: 1
+    };
+}
+
+fn bool_value(v: bool) -> (result: VmValue) {
+    return VmValue {
+        kind: 1, bits: 1, signed: false, scalar: select(v, 1, 0), float_val: 0.0,
+        aux: 0, aux2: 0, pool_offset: 0, pool_len: 0, cells: 1
+    };
+}
+
+fn byte_value(v: byte) -> (result: VmValue) {
+    return VmValue {
+        kind: 2, bits: 8, signed: false, scalar: v as u64, float_val: 0.0,
+        aux: 0, aux2: 0, pool_offset: 0, pool_len: 0, cells: 1
+    };
+}
+
+fn int_value(bits: u64, signed: bool, raw: u64) -> (result: VmValue) {
+    return VmValue {
+        kind: 3, bits: bits, signed: signed, scalar: raw, float_val: 0.0,
+        aux: 0, aux2: 0, pool_offset: 0, pool_len: 0, cells: 1
+    };
+}
+
+fn float_value(v: f64) -> (result: VmValue) {
+    return VmValue {
+        kind: 4, bits: 64, signed: true, scalar: 0, float_val: v,
+        aux: 0, aux2: 0, pool_offset: 0, pool_len: 0, cells: 1
+    };
+}
+
+fn record_value(schema_id: u64, pool_offset: u64, field_count: u64, total_cells: u64) -> (result: VmValue) {
+    return VmValue {
+        kind: 5, bits: 0, signed: false, scalar: 0, float_val: 0.0,
+        aux: schema_id, aux2: field_count, pool_offset: pool_offset, pool_len: field_count,
+        cells: 1 +% total_cells
+    };
+}
+
+fn finite_value(schema_id: u64, discriminant: u64, pool_offset: u64, payload_count: u64, total_cells: u64) -> (result: VmValue) {
+    return VmValue {
+        kind: 6, bits: 0, signed: false, scalar: 0, float_val: 0.0,
+        aux: discriminant, aux2: schema_id, pool_offset: pool_offset, pool_len: payload_count,
+        cells: 1 +% total_cells
+    };
+}
+
+fn sequence_value(elem_kind: u64, bound_len: u64, pool_offset: u64, live_len: u64, total_cells: u64) -> (result: VmValue) {
+    return VmValue {
+        kind: 7, bits: 0, signed: false, scalar: 0, float_val: 0.0,
+        aux: elem_kind, aux2: bound_len, pool_offset: pool_offset, pool_len: live_len,
+        cells: 1 +% total_cells
+    };
+}
+
+fn view_value(elem_kind: u64, max_len: u64, pool_offset: u64, live_len: u64, total_cells: u64) -> (result: VmValue) {
+    return VmValue {
+        kind: 8, bits: 0, signed: false, scalar: 0, float_val: 0.0,
+        aux: elem_kind, aux2: max_len, pool_offset: pool_offset, pool_len: live_len,
+        cells: 1 +% total_cells
+    };
+}
+
+fn pool_init() -> (result: ValuePool) {
+    let u: VmValue = unit_value();
+    return ValuePool { items: [u; 4096], len: 0 };
+}
+
+fn pool_push(pool: ValuePool, val: VmValue) -> (result: PoolAllocResult) {
+    if pool.len >= 4096 {
+        return PoolAllocResult { pool: pool, offset: 0, ok: false };
+    }
+    let idx: u64 = pool.len;
+    let next_items: [VmValue; 4096] = replace(pool.items, idx, val);
+    return PoolAllocResult {
+        pool: ValuePool { items: next_items, len: idx +% 1 },
+        offset: idx,
+        ok: true
+    };
+}
+
+fn outcome_completed() -> (result: VmOutcome) {
+    return VmOutcome { kind: 0, code: 0, detail_code: 0 };
+}
+
+fn outcome_program_failure(code: u64) -> (result: VmOutcome) {
+    return VmOutcome { kind: 1, code: code, detail_code: 0 };
+}
+
+fn outcome_trap(code: u64) -> (result: VmOutcome) {
+    return VmOutcome { kind: 2, code: code, detail_code: 0 };
+}
+
+fn outcome_capability_denied(cap_id: u64, op_id: u64) -> (result: VmOutcome) {
+    return VmOutcome { kind: 3, code: cap_id, detail_code: op_id };
+}
+
+fn outcome_unsupported(feature_code: u64) -> (result: VmOutcome) {
+    return VmOutcome { kind: 4, code: feature_code, detail_code: 0 };
+}
+
+fn outcome_invalid_request(reason_code: u64) -> (result: VmOutcome) {
+    return VmOutcome { kind: 5, code: reason_code, detail_code: 0 };
+}
+
+fn outcome_budget_exhausted(dimension: u64) -> (result: VmOutcome) {
+    return VmOutcome { kind: 6, code: dimension, detail_code: dimension };
+}
+
+fn outcome_provider_failure(provider_id: u64, detail: u64) -> (result: VmOutcome) {
+    return VmOutcome { kind: 7, code: provider_id, detail_code: detail };
+}
+
+fn outcome_terminated(reason_code: u64) -> (result: VmOutcome) {
+    return VmOutcome { kind: 9, code: reason_code, detail_code: 0 };
+}
+
+fn default_envelope() -> (result: ResourceEnvelope) {
+    return ResourceEnvelope {
+        steps_limit: 1000000,
+        call_depth_limit: 1024,
+        memory_cells_limit: 10000000,
+        effects_limit: 1024,
+        iterations_limit: 1000000
+    };
+}
+
+fn usage_init() -> (result: ResourceUsage) {
+    return ResourceUsage {
+        steps: 0,
+        call_depth: 0,
+        max_call_depth: 0,
+        memory_cells: 0,
+        max_memory_cells: 0,
+        effects: 0,
+        iterations: 0
+    };
+}
+
+fn charge_step(usage: ResourceUsage, env: ResourceEnvelope) -> (result: MeterResult) {
+    let next_steps: u64 = usage.steps +% 1;
+    let next_usage: ResourceUsage = ResourceUsage { ..usage, steps: next_steps };
+    if next_steps > env.steps_limit {
+        return MeterResult { usage: next_usage, ok: false, outcome: outcome_budget_exhausted(0) };
+    }
+    return MeterResult { usage: next_usage, ok: true, outcome: outcome_completed() };
+}
+
+fn enter_call(usage: ResourceUsage, env: ResourceEnvelope) -> (result: MeterResult) {
+    let next_depth: u64 = usage.call_depth +% 1;
+    let next_max: u64 = select(next_depth > usage.max_call_depth, next_depth, usage.max_call_depth);
+    let next_usage: ResourceUsage = ResourceUsage {
+        ..usage,
+        call_depth: next_depth,
+        max_call_depth: next_max
+    };
+    if next_depth > env.call_depth_limit {
+        return MeterResult { usage: next_usage, ok: false, outcome: outcome_budget_exhausted(1) };
+    }
+    return MeterResult { usage: next_usage, ok: true, outcome: outcome_completed() };
+}
+
+fn exit_call(usage: ResourceUsage) -> (result: ResourceUsage) {
+    let next_depth: u64 = select(usage.call_depth > 0, usage.call_depth -% 1, 0);
+    return ResourceUsage { ..usage, call_depth: next_depth };
+}
+
+fn note_cells(usage: ResourceUsage, cells: u64, env: ResourceEnvelope) -> (result: MeterResult) {
+    let next_cells: u64 = usage.memory_cells +% cells;
+    let next_max: u64 = select(next_cells > usage.max_memory_cells, next_cells, usage.max_memory_cells);
+    let next_usage: ResourceUsage = ResourceUsage {
+        ..usage,
+        memory_cells: next_cells,
+        max_memory_cells: next_max
+    };
+    if next_cells > env.memory_cells_limit {
+        return MeterResult { usage: next_usage, ok: false, outcome: outcome_budget_exhausted(2) };
+    }
+    return MeterResult { usage: next_usage, ok: true, outcome: outcome_completed() };
+}
+
+fn release_cells(usage: ResourceUsage, cells: u64) -> (result: ResourceUsage) {
+    let next_cells: u64 = select(usage.memory_cells >= cells, usage.memory_cells -% cells, 0);
+    return ResourceUsage { ..usage, memory_cells: next_cells };
+}
+
+fn charge_effect(usage: ResourceUsage, env: ResourceEnvelope) -> (result: MeterResult) {
+    let next_eff: u64 = usage.effects +% 1;
+    let next_usage: ResourceUsage = ResourceUsage { ..usage, effects: next_eff };
+    if next_eff > env.effects_limit {
+        return MeterResult { usage: next_usage, ok: false, outcome: outcome_budget_exhausted(3) };
+    }
+    return MeterResult { usage: next_usage, ok: true, outcome: outcome_completed() };
+}
+
+fn charge_iteration(usage: ResourceUsage, env: ResourceEnvelope) -> (result: MeterResult) {
+    let next_it: u64 = usage.iterations +% 1;
+    let next_usage: ResourceUsage = ResourceUsage { ..usage, iterations: next_it };
+    if next_it > env.iterations_limit {
+        return MeterResult { usage: next_usage, ok: false, outcome: outcome_budget_exhausted(4) };
+    }
+    return MeterResult { usage: next_usage, ok: true, outcome: outcome_completed() };
+}
+
+fn value_matches_type(val: VmValue, ty: VmType) -> (result: bool) {
+    if ty.kind == 0 { return val.kind == 0; }
+    if ty.kind == 1 { return val.kind == 1; }
+    if ty.kind == 2 { return val.kind == 2 && val.scalar <= 255; }
+    if ty.kind == 3 { return val.kind == 3 && val.bits == ty.bits && val.signed == ty.signed; }
+    if ty.kind == 4 { return val.kind == 4; }
+    if ty.kind == 5 { return val.kind == 5 && val.aux == ty.schema_id; }
+    if ty.kind == 6 { return val.kind == 6 && val.aux2 == ty.schema_id; }
+    if ty.kind == 7 {
+        if val.kind != 7 && val.kind != 8 { return false; }
+        if ty.bound_kind == 1 { return val.pool_len == ty.bound_len; }
+        if ty.bound_kind == 2 { return val.pool_len <= ty.bound_len; }
+        return true;
+    }
+    if ty.kind == 8 {
+        if val.kind != 7 && val.kind != 8 { return false; }
+        return val.pool_len <= ty.bound_len;
+    }
+    return false;
+}

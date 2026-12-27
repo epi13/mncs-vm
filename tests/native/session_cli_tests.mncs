@@ -1,0 +1,88 @@
+mncs 0.19;
+
+module mncs.vm.tests.session_cli;
+
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.vm.policy.v1 as policy;
+use mncs.vm.types.v1 as types;
+use mncs.vm.bytecode.v1 as bc;
+use mncs.vm.authority.v1 as cap;
+use mncs.vm.session.v1 as session;
+use mncs.vm.cli.v1 as cli;
+
+fn u64_ty() -> (result: types.VmType) {
+    return types.VmType { kind: 3, bits: 64, signed: false, bound_kind: 0, bound_len: 0, schema_id: 0 };
+}
+
+fn build_double_program() -> (result: bc.VmProgram) {
+    let p0: bc.VmProgram = bc.program_init();
+    let bi: bc.InstrDef = bc.blank_instr();
+    let bb: bc.BlockDef = bc.blank_block();
+    let bf: bc.FunctionDef = bc.blank_function();
+    // fn 0 (double(x)): slot 1 = x + x; return slot 1
+    let i0: bc.InstrDef = bc.InstrDef { ..bi, opcode: 3, dst: 1, src0: 0, src1: 0, op_code: 1, intent: 1, result_ty: u64_ty() };
+    let b0: bc.BlockDef = bc.BlockDef { ..bb, param_slot_start: 0, param_count: 1, instr_start: 0, instr_count: 1, term_kind: 0, term_cond: 1, term_has_value: true };
+    let f0: bc.FunctionDef = bc.FunctionDef { ..bf, entry_block: 0, param_count: 1, slot_count: 2, block_start: 0, block_count: 1 };
+    let name_h: u64 = session.fnv1a_bytes([100, 111, 117, 98, 108, 101]);
+    let c0: bc.CallableDef = bc.CallableDef { name_hash: name_h, fn_id_hash: 9001, fn_index: 0, is_generic: false, type_args_hash: 0 };
+    return bc.VmProgram {
+        ..p0,
+        functions: replace(p0.functions, 0, f0), function_count: 1,
+        blocks: replace(p0.blocks, 0, b0), block_count: 1,
+        instrs: replace(p0.instrs, 0, i0), instr_count: 1,
+        callables: replace(p0.callables, 0, c0), callable_count: 1
+    };
+}
+
+test session_admission_execution_and_batch() -> (result: TestResult) {
+    let prog: bc.VmProgram = build_double_program();
+    let name_h: u64 = session.fnv1a_bytes([100, 111, 117, 98, 108, 101]);
+    let req1: session.CallRequest = session.CallRequest {
+        mode: 1, target_hash: name_h, type_args_hash: 0,
+        args: [types.int_value(64, false, 21)],
+        has_envelope_override: false, envelope_override: types.default_envelope()
+    };
+    let req2: session.CallRequest = session.CallRequest {
+        mode: 0, target_hash: 9001, type_args_hash: 0,
+        args: [types.int_value(64, false, 50)],
+        has_envelope_override: false, envelope_override: types.default_envelope()
+    };
+    let r1: session.ExecutionRecord = cli.run_program(prog, req1, cap.cap_env_empty(), cap.provider_table_empty());
+
+    // Tampered artifact_id must be refused at admission (status 5)
+    let bad_prog: bc.VmProgram = bc.VmProgram { ..prog, artifact_id_valid: false };
+    let r_bad: session.ExecutionRecord = cli.run_program(bad_prog, req1, cap.cap_env_empty(), cap.provider_table_empty());
+
+    // Batch run of 2 calls
+    let batch_reqs: [session.CallRequest; up_to 16] = [req1, req2];
+    let br: session.BatchResult = session.run_batch(prog, batch_reqs, cap.cap_env_empty(), cap.provider_table_empty());
+
+    return from_assertion(equals_bool(
+        true,
+        r1.admitted && r1.outcome.kind == 0 && r1.returned.scalar == 42
+            && !r_bad.admitted && r_bad.admission_status == 5
+            && br.summary.valid && br.summary.calls == 2 && br.summary.completed == 2
+            && br.last_record.returned.scalar == 100,
+        20401
+    ));
+}
+
+test cli_command_dispatch_and_runtime_description() -> (result: TestResult) {
+    let c_run: cli.CliCommand = cli.parse_command([114, 117, 110]);
+    let c_runb: cli.CliCommand = cli.parse_command([114, 117, 110, 45, 98, 121, 116, 101, 115]);
+    let c_admit: cli.CliCommand = cli.parse_command([97, 100, 109, 105, 116]);
+    let c_debug: cli.CliCommand = cli.parse_command([100, 101, 98, 117, 103]);
+    let c_bad: cli.CliCommand = cli.parse_command([102, 111, 111]);
+    let desc: cli.RuntimeDescription = cli.describe_runtime();
+    return from_assertion(equals_bool(
+        true,
+        c_run.valid && c_run.kind == 1 && c_run.exit_code == 0
+            && c_runb.valid && c_runb.kind == 2
+            && c_admit.valid && c_admit.kind == 6
+            && c_debug.valid && c_debug.kind == 7
+            && !c_bad.valid && c_bad.exit_code == 2
+            && desc.native_mncs && desc.artifact_schema_version == 1 && desc.modes_mask == 63,
+        20402
+    ));
+}

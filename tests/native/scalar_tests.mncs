@@ -1,0 +1,91 @@
+mncs 0.19;
+
+module mncs.vm.tests.scalar;
+
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.vm.types.v1 as types;
+use mncs.vm.scalar.v1 as scalar;
+
+test unsigned_arithmetic_intents() -> (result: TestResult) {
+    let a: types.VmValue = types.int_value(8, false, 200);
+    let b: types.VmValue = types.int_value(8, false, 100);
+    // Checked add overflows u8 -> ProgramFailure
+    let r_chk: scalar.ScalarResult = scalar.eval_int_op(1, 1, 8, false, a, b);
+    // Wrapping add -> 44
+    let r_wrap: scalar.ScalarResult = scalar.eval_int_op(1, 2, 8, false, a, b);
+    // Saturating add -> 255
+    let r_sat: scalar.ScalarResult = scalar.eval_int_op(1, 3, 8, false, a, b);
+    // Div by zero -> ProgramFailure
+    let zero: types.VmValue = types.int_value(8, false, 0);
+    let r_div0: scalar.ScalarResult = scalar.eval_int_op(4, 1, 8, false, a, zero);
+    // Exact mul: 15 * 17 = 255 fits u8; 16 * 16 = 256 overflows u8
+    let r_mul_ok: scalar.ScalarResult = scalar.eval_int_op(3, 1, 8, false, types.int_value(8, false, 15), types.int_value(8, false, 17));
+    let r_mul_ov: scalar.ScalarResult = scalar.eval_int_op(3, 1, 8, false, types.int_value(8, false, 16), types.int_value(8, false, 16));
+    return from_assertion(equals_bool(
+        true,
+        !r_chk.ok && r_chk.outcome.kind == 1
+            && r_wrap.ok && r_wrap.value.scalar == 44
+            && r_sat.ok && r_sat.value.scalar == 255
+            && !r_div0.ok && r_div0.outcome.kind == 1
+            && r_mul_ok.ok && r_mul_ok.value.scalar == 255
+            && !r_mul_ov.ok && r_mul_ov.outcome.kind == 1,
+        20101
+    ));
+}
+
+test signed_arithmetic_and_comparisons() -> (result: TestResult) {
+    // i8: -128 is 0x80 (128), -1 is 0xFF (255), 127 is 0x7F
+    let smin: types.VmValue = types.int_value(8, true, 128);
+    let neg1: types.VmValue = types.int_value(8, true, 255);
+    let smax: types.VmValue = types.int_value(8, true, 127);
+    let one: types.VmValue = types.int_value(8, true, 1);
+    // -128 / -1 fails
+    let r_min_div: scalar.ScalarResult = scalar.eval_int_op(4, 1, 8, true, smin, neg1);
+    // 127 + 1 saturating -> 127; wrapping -> -128 (128)
+    let r_sat: scalar.ScalarResult = scalar.eval_int_op(1, 3, 8, true, smax, one);
+    let r_wrap: scalar.ScalarResult = scalar.eval_int_op(1, 2, 8, true, smax, one);
+    // -1 < 1 (signed) is true
+    let r_lt: scalar.ScalarResult = scalar.eval_int_cmp(3, 8, true, neg1, one);
+    return from_assertion(equals_bool(
+        true,
+        !r_min_div.ok && r_min_div.outcome.kind == 1
+            && r_sat.ok && r_sat.value.scalar == 127
+            && r_wrap.ok && r_wrap.value.scalar == 128
+            && r_lt.ok && r_lt.value.scalar == 1,
+        20102
+    ));
+}
+
+test float_and_byte_seq_compare() -> (result: TestResult) {
+    let n1: u64 = 1;
+    let n2: u64 = 2;
+    let n3: u64 = 3;
+    let n4: u64 = 4;
+    let n5: u64 = 5;
+    let f1: types.VmValue = types.float_value((n3 as f64) / (n2 as f64));
+    let f2: types.VmValue = types.float_value((n5 as f64) / (n2 as f64));
+    let f0: types.VmValue = types.float_value(0.0);
+    let r_add: scalar.ScalarResult = scalar.eval_float_op(1, f1, f2);
+    let r_div0: scalar.ScalarResult = scalar.eval_float_op(4, f1, f0);
+    let r_neg: scalar.ScalarResult = scalar.eval_float_intrinsic(3, f1);
+    let r_cos0: scalar.ScalarResult = scalar.eval_float_intrinsic(2, f0);
+
+    let p0: types.ValuePool = types.pool_init();
+    let a1: types.PoolAllocResult = types.pool_push(p0, types.byte_value(65));
+    let a2: types.PoolAllocResult = types.pool_push(a1.pool, types.byte_value(66));
+    let a3: types.PoolAllocResult = types.pool_push(a2.pool, types.byte_value(65));
+    let a4: types.PoolAllocResult = types.pool_push(a3.pool, types.byte_value(67));
+    let s_ab: types.VmValue = types.sequence_value(2, 8, 0, 2, 2);
+    let s_ac: types.VmValue = types.sequence_value(2, 8, 2, 2, 2);
+    let r_seq_lt: scalar.ScalarResult = scalar.eval_byte_seq_cmp(3, s_ab, s_ac, a4.pool);
+    return from_assertion(equals_bool(
+        true,
+        r_add.ok && r_add.value.float_val == (n4 as f64)
+            && !r_div0.ok && r_div0.outcome.kind == 1
+            && r_neg.ok && r_neg.value.float_val == (0.0 - ((n3 as f64) / (n2 as f64)))
+            && r_cos0.ok && r_cos0.value.float_val == (n1 as f64)
+            && r_seq_lt.ok && r_seq_lt.value.scalar == 1,
+        20103
+    ));
+}

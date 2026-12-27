@@ -1,0 +1,247 @@
+mncs 0.19;
+
+// Canonical MNCS-native VM capability enforcement, effect logging, and
+// deterministic provider boundary.
+//
+// Fail-closed invariant: an executing Effect or HostCall MUST check authority
+// in CapabilityEnv at the exact effect boundary. Missing authority yields
+// Outcome.CapabilityDenied; provider failure yields Outcome.ProviderFailure.
+module mncs.vm.authority.v1;
+
+use mncs.vm.types.v1 as types;
+
+record CapabilityEnv {
+    granted_caps: [u64; 16],
+    granted_count: u64
+}
+
+// One deterministic provider binding: maps (cap_id, op_id) to a response value
+// or explicit provider failure.
+record ProviderBinding {
+    cap_id: u64,
+    op_id: u64,
+    fails: bool,
+    fail_code: u64,
+    response: types.VmValue
+}
+
+record ProviderTable {
+    bindings: [ProviderBinding; 16],
+    count: u64
+}
+
+record EffectObservation {
+    seq: u64,
+    cap_id: u64,
+    op_id: u64,
+    kind: u64,
+    arg_count: u64,
+    authorized: bool,
+    succeeded: bool
+}
+
+record EffectLog {
+    entries: [EffectObservation; 64],
+    count: u64,
+    truncated: bool
+}
+
+record DispatchResult {
+    ok: bool,
+    value: types.VmValue,
+    outcome: types.VmOutcome,
+    log: EffectLog
+}
+
+fn cap_env_empty() -> (result: CapabilityEnv) {
+    return CapabilityEnv { granted_caps: [0; 16], granted_count: 0 };
+}
+
+fn cap_env_grant(env: CapabilityEnv, cap_id: u64) -> (result: CapabilityEnv) {
+    if env.granted_count >= 16 { return env; }
+    let idx: u64 = env.granted_count;
+    return CapabilityEnv {
+        granted_caps: replace(env.granted_caps, idx, cap_id),
+        granted_count: idx +% 1
+    };
+}
+
+fn cap_is_granted(env: CapabilityEnv, cap_id: u64) -> (result: bool) {
+    iterate i up_to 16 carrying found: bool = false {
+        if i >= env.granted_count || found { return found; }
+        next found = env.granted_caps[i] == cap_id;
+    }
+    return found;
+}
+
+fn blank_binding() -> (result: ProviderBinding) {
+    return ProviderBinding {
+        cap_id: 0, op_id: 0, fails: false, fail_code: 0,
+        response: types.unit_value()
+    };
+}
+
+fn provider_table_empty() -> (result: ProviderTable) {
+    return ProviderTable { bindings: [blank_binding(); 16], count: 0 };
+}
+
+fn provider_bind_const(
+    table: ProviderTable,
+    cap_id: u64,
+    op_id: u64,
+    val: types.VmValue
+) -> (result: ProviderTable) {
+    if table.count >= 16 { return table; }
+    let b: ProviderBinding = ProviderBinding {
+        cap_id: cap_id, op_id: op_id, fails: false, fail_code: 0, response: val
+    };
+    return ProviderTable {
+        bindings: replace(table.bindings, table.count, b),
+        count: table.count +% 1
+    };
+}
+
+fn provider_bind_failure(
+    table: ProviderTable,
+    cap_id: u64,
+    op_id: u64,
+    fail_code: u64
+) -> (result: ProviderTable) {
+    if table.count >= 16 { return table; }
+    let b: ProviderBinding = ProviderBinding {
+        cap_id: cap_id, op_id: op_id, fails: true, fail_code: fail_code,
+        response: types.unit_value()
+    };
+    return ProviderTable {
+        bindings: replace(table.bindings, table.count, b),
+        count: table.count +% 1
+    };
+}
+
+fn blank_obs() -> (result: EffectObservation) {
+    return EffectObservation {
+        seq: 0, cap_id: 0, op_id: 0, kind: 0, arg_count: 0,
+        authorized: false, succeeded: false
+    };
+}
+
+fn effect_log_empty() -> (result: EffectLog) {
+    return EffectLog { entries: [blank_obs(); 64], count: 0, truncated: false };
+}
+
+fn effect_log_push(
+    log: EffectLog,
+    cap_id: u64,
+    op_id: u64,
+    kind: u64,
+    arg_count: u64,
+    authorized: bool,
+    succeeded: bool
+) -> (result: EffectLog) {
+    if log.count >= 64 {
+        return EffectLog { ..log, truncated: true };
+    }
+    let obs: EffectObservation = EffectObservation {
+        seq: log.count,
+        cap_id: cap_id,
+        op_id: op_id,
+        kind: kind,
+        arg_count: arg_count,
+        authorized: authorized,
+        succeeded: succeeded
+    };
+    return EffectLog {
+        entries: replace(log.entries, log.count, obs),
+        count: log.count +% 1,
+        truncated: log.truncated
+    };
+}
+
+// Mediate an Effect instruction (kind = 1).
+fn mediate_effect(
+    env: CapabilityEnv,
+    log: EffectLog,
+    cap_id: u64,
+    op_id: u64
+) -> (result: DispatchResult) {
+    if !cap_is_granted(env, cap_id) {
+        let log2: EffectLog = effect_log_push(log, cap_id, op_id, 1, 0, false, false);
+        return DispatchResult {
+            ok: false,
+            value: types.unit_value(),
+            outcome: types.outcome_capability_denied(cap_id, op_id),
+            log: log2
+        };
+    }
+    let log2: EffectLog = effect_log_push(log, cap_id, op_id, 1, 0, true, true);
+    return DispatchResult {
+        ok: true,
+        value: types.unit_value(),
+        outcome: types.outcome_completed(),
+        log: log2
+    };
+}
+
+// Mediate a HostCall instruction (kind = 2): requires both capability grant
+// and a bound provider for (cap_id, op_id).
+fn mediate_host_call(
+    env: CapabilityEnv,
+    providers: ProviderTable,
+    log: EffectLog,
+    cap_id: u64,
+    op_id: u64,
+    arg_count: u64
+) -> (result: DispatchResult) {
+    if !cap_is_granted(env, cap_id) {
+        let log2: EffectLog = effect_log_push(log, cap_id, op_id, 2, arg_count, false, false);
+        return DispatchResult {
+            ok: false,
+            value: types.unit_value(),
+            outcome: types.outcome_capability_denied(cap_id, op_id),
+            log: log2
+        };
+    }
+    iterate i up_to 16 carrying found_idx: u64 = 16 {
+        if i >= providers.count || found_idx < 16 { return dispatch_found(providers, log, cap_id, op_id, arg_count, found_idx); }
+        let b: ProviderBinding = providers.bindings[i];
+        let matched: bool = b.cap_id == cap_id && b.op_id == op_id;
+        next found_idx = select(matched, i, found_idx);
+    }
+    return dispatch_found(providers, log, cap_id, op_id, arg_count, found_idx);
+}
+
+fn dispatch_found(
+    providers: ProviderTable,
+    log: EffectLog,
+    cap_id: u64,
+    op_id: u64,
+    arg_count: u64,
+    found_idx: u64
+) -> (result: DispatchResult) {
+    if found_idx >= 16 {
+        let log2: EffectLog = effect_log_push(log, cap_id, op_id, 2, arg_count, true, false);
+        return DispatchResult {
+            ok: false,
+            value: types.unit_value(),
+            outcome: types.outcome_provider_failure(cap_id, 1),
+            log: log2
+        };
+    }
+    let b: ProviderBinding = providers.bindings[found_idx];
+    if b.fails {
+        let log2: EffectLog = effect_log_push(log, cap_id, op_id, 2, arg_count, true, false);
+        return DispatchResult {
+            ok: false,
+            value: types.unit_value(),
+            outcome: types.outcome_provider_failure(cap_id, b.fail_code),
+            log: log2
+        };
+    }
+    let log2: EffectLog = effect_log_push(log, cap_id, op_id, 2, arg_count, true, true);
+    return DispatchResult {
+        ok: true,
+        value: b.response,
+        outcome: types.outcome_completed(),
+        log: log2
+    };
+}

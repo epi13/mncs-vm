@@ -1,0 +1,348 @@
+mncs 0.19;
+
+// Canonical MNCS-native VM policy module.
+//
+// Owns artifact compatibility classification, bound dimension classification,
+// resource envelope resolution and tightening, call target selection,
+// terminal outcome classification, and batch summary reduction.
+module mncs.vm.policy.v1;
+
+// Outcome kind codes (canonical across engine, session, debug, and batch).
+// 0 = completed
+// 1 = program_failure
+// 2 = trap
+// 3 = capability_denied
+// 4 = unsupported
+// 5 = invalid_request
+// 6 = budget_exhausted
+// 7 = provider_failure
+// 8 = host_failure
+// 9 = terminated
+// 10 = unrecognized
+
+// Bound dimension codes:
+// 0 = steps
+// 1 = call_depth
+// 2 = memory_cells
+// 3 = effects
+// 4 = iterations
+// 5 = unknown
+
+// Default envelope limits (matching canonical mncs.vm/0.1 contract):
+// steps = 1_000_000, call_depth = 1024, memory_cells = 10_000_000,
+// effects = 1024, iterations = 1_000_000.
+
+record EnvelopePolicy {
+    status: u64,
+    steps: u64,
+    call_depth: u64,
+    memory_cells: u64,
+    effects: u64,
+    iterations: u64,
+    seen_steps: bool,
+    seen_call_depth: bool,
+    seen_memory_cells: bool,
+    seen_effects: bool,
+    seen_iterations: bool,
+    seen_override_steps: bool,
+    seen_override_call_depth: bool,
+    seen_override_memory_cells: bool,
+    seen_override_effects: bool,
+    seen_override_iterations: bool
+}
+
+record CallResolutionState {
+    valid: bool,
+    found: bool,
+    index: u64
+}
+
+record CallResolutionDecision {
+    status: u64,
+    index: u64
+}
+
+record BoundDimensionDecision {
+    status: u64,
+    index: u64
+}
+
+record BatchSummary {
+    calls: u64,
+    completed: u64,
+    program_failure: u64,
+    trap: u64,
+    capability_denied: u64,
+    unsupported: u64,
+    invalid_request: u64,
+    budget_exhausted: u64,
+    provider_failure: u64,
+    host_failure: u64,
+    terminated: u64,
+    steps_total: u64,
+    steps_max: u64,
+    memory_cells_max: u64,
+    effects_total: u64,
+    call_depth_max: u64,
+    unrecognized_outcomes: u64,
+    overflowed: bool,
+    valid: bool
+}
+
+fn tighter(current: u64, requested: u64) -> (result: u64) {
+    return select(current <= requested, current, requested);
+}
+
+fn max_u64(left: u64, right: u64) -> (result: u64) {
+    return select(left > right, left, right);
+}
+
+// Artifact schema: "mncs.vm.artifact/1"
+fn classify_artifact_schema(schema: [byte; up_to 64]) -> (result: u64) {
+    let expected: [byte; up_to 64] = [
+        109, 110, 99, 115, 46, 118, 109, 46, 97, 114, 116, 105, 102, 97, 99, 116, 47, 49
+    ];
+    return select(schema == expected, 0, 1);
+}
+
+// VM contract: "mncs.vm/0.1"
+fn classify_vm_contract(contract: [byte; up_to 64]) -> (result: u64) {
+    let expected: [byte; up_to 64] = [
+        109, 110, 99, 115, 46, 118, 109, 47, 48, 46, 49
+    ];
+    return select(contract == expected, 0, 1);
+}
+
+// Accepted SSA schemas: "0.5" or "0.6"
+fn classify_ssa_schema(schema: [byte; up_to 64]) -> (result: u64) {
+    let s05: [byte; up_to 64] = [48, 46, 53];
+    let s06: [byte; up_to 64] = [48, 46, 54];
+    return select(schema == s05 || schema == s06, 0, 1);
+}
+
+fn dimension_code(name: [byte; up_to 64]) -> (result: u64) {
+    let steps_name: [byte; up_to 64] = [115, 116, 101, 112, 115];
+    let call_depth_name: [byte; up_to 64] = [99, 97, 108, 108, 95, 100, 101, 112, 116, 104];
+    let memory_cells_name: [byte; up_to 64] = [109, 101, 109, 111, 114, 121, 95, 99, 101, 108, 108, 115];
+    let effects_name: [byte; up_to 64] = [101, 102, 102, 101, 99, 116, 115];
+    let iterations_name: [byte; up_to 64] = [105, 116, 101, 114, 97, 116, 105, 111, 110, 115];
+    if name == steps_name { return 0; }
+    if name == call_depth_name { return 1; }
+    if name == memory_cells_name { return 2; }
+    if name == effects_name { return 3; }
+    if name == iterations_name { return 4; }
+    return 5;
+}
+
+fn check_bound_dimensions(
+    names: [[byte; up_to 64]; up_to 16],
+    base_index: u64
+) -> (result: BoundDimensionDecision) {
+    iterate i over names carrying decision: BoundDimensionDecision = BoundDimensionDecision { status: 0, index: 0 } {
+        let hit: bool = decision.status == 0 && dimension_code(names[i]) == 5;
+        let next_status: u64 = select(hit, 1, decision.status);
+        let next_index: u64 = select(hit, base_index +% i, decision.index);
+        next decision = BoundDimensionDecision { status: next_status, index: next_index };
+    }
+    return decision;
+}
+
+fn envelope_init() -> (result: EnvelopePolicy) {
+    return EnvelopePolicy {
+        status: 0,
+        steps: 1000000,
+        call_depth: 1024,
+        memory_cells: 10000000,
+        effects: 1024,
+        iterations: 1000000,
+        seen_steps: false,
+        seen_call_depth: false,
+        seen_memory_cells: false,
+        seen_effects: false,
+        seen_iterations: false,
+        seen_override_steps: false,
+        seen_override_call_depth: false,
+        seen_override_memory_cells: false,
+        seen_override_effects: false,
+        seen_override_iterations: false
+    };
+}
+
+// Status codes for EnvelopePolicy:
+// 0 = ok, 1 = unknown dimension, 2 = duplicate declared dimension, 3 = duplicate override dimension
+fn apply_declared_bound(
+    state: EnvelopePolicy,
+    name: [byte; up_to 64],
+    limit: u64
+) -> (result: EnvelopePolicy) {
+    if state.status != 0 { return state; }
+    let dim: u64 = dimension_code(name);
+    if dim == 0 {
+        if state.seen_steps { return EnvelopePolicy { ..state, status: 2 }; }
+        return EnvelopePolicy { ..state, steps: limit, seen_steps: true };
+    }
+    if dim == 1 {
+        if state.seen_call_depth { return EnvelopePolicy { ..state, status: 2 }; }
+        return EnvelopePolicy { ..state, call_depth: limit, seen_call_depth: true };
+    }
+    if dim == 2 {
+        if state.seen_memory_cells { return EnvelopePolicy { ..state, status: 2 }; }
+        return EnvelopePolicy { ..state, memory_cells: limit, seen_memory_cells: true };
+    }
+    if dim == 3 {
+        if state.seen_effects { return EnvelopePolicy { ..state, status: 2 }; }
+        return EnvelopePolicy { ..state, effects: limit, seen_effects: true };
+    }
+    if dim == 4 {
+        if state.seen_iterations { return EnvelopePolicy { ..state, status: 2 }; }
+        return EnvelopePolicy { ..state, iterations: limit, seen_iterations: true };
+    }
+    return EnvelopePolicy { ..state, status: 1 };
+}
+
+fn apply_override_bound(
+    state: EnvelopePolicy,
+    name: [byte; up_to 64],
+    limit: u64
+) -> (result: EnvelopePolicy) {
+    if state.status != 0 { return state; }
+    let dim: u64 = dimension_code(name);
+    if dim == 0 {
+        if state.seen_override_steps { return EnvelopePolicy { ..state, status: 3 }; }
+        let merged: u64 = select(state.seen_steps, tighter(state.steps, limit), limit);
+        return EnvelopePolicy { ..state, steps: merged, seen_override_steps: true };
+    }
+    if dim == 1 {
+        if state.seen_override_call_depth { return EnvelopePolicy { ..state, status: 3 }; }
+        let merged: u64 = select(state.seen_call_depth, tighter(state.call_depth, limit), limit);
+        return EnvelopePolicy { ..state, call_depth: merged, seen_override_call_depth: true };
+    }
+    if dim == 2 {
+        if state.seen_override_memory_cells { return EnvelopePolicy { ..state, status: 3 }; }
+        let merged: u64 = select(state.seen_memory_cells, tighter(state.memory_cells, limit), limit);
+        return EnvelopePolicy { ..state, memory_cells: merged, seen_override_memory_cells: true };
+    }
+    if dim == 3 {
+        if state.seen_override_effects { return EnvelopePolicy { ..state, status: 3 }; }
+        let merged: u64 = select(state.seen_effects, tighter(state.effects, limit), limit);
+        return EnvelopePolicy { ..state, effects: merged, seen_override_effects: true };
+    }
+    if dim == 4 {
+        if state.seen_override_iterations { return EnvelopePolicy { ..state, status: 3 }; }
+        let merged: u64 = select(state.seen_iterations, tighter(state.iterations, limit), limit);
+        return EnvelopePolicy { ..state, iterations: merged, seen_override_iterations: true };
+    }
+    return EnvelopePolicy { ..state, status: 1 };
+}
+
+fn call_resolution_init() -> (result: CallResolutionState) {
+    return CallResolutionState { valid: true, found: false, index: 0 };
+}
+
+fn call_resolution_step(
+    state: CallResolutionState,
+    matches: bool,
+    candidate_index: u64
+) -> (result: CallResolutionState) {
+    if !state.valid || !matches { return state; }
+    if state.found { return CallResolutionState { valid: false, found: true, index: state.index }; }
+    return CallResolutionState { valid: true, found: true, index: candidate_index };
+}
+
+// Decision status: 0 = unique match, 1 = not found, 2 = ambiguous
+fn call_resolution_finish(state: CallResolutionState) -> (result: CallResolutionDecision) {
+    if !state.valid { return CallResolutionDecision { status: 2, index: 0 }; }
+    if !state.found { return CallResolutionDecision { status: 1, index: 0 }; }
+    return CallResolutionDecision { status: 0, index: state.index };
+}
+
+fn outcome_code(tag: [byte; up_to 32]) -> (result: u64) {
+    let t_completed: [byte; up_to 32] = [99, 111, 109, 112, 108, 101, 116, 101, 100];
+    let t_program_failure: [byte; up_to 32] = [112, 114, 111, 103, 114, 97, 109, 95, 102, 97, 105, 108, 117, 114, 101];
+    let t_trap: [byte; up_to 32] = [116, 114, 97, 112];
+    let t_capability_denied: [byte; up_to 32] = [99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 95, 100, 101, 110, 105, 101, 100];
+    let t_unsupported: [byte; up_to 32] = [117, 110, 115, 117, 112, 112, 111, 114, 116, 101, 100];
+    let t_invalid_request: [byte; up_to 32] = [105, 110, 118, 97, 108, 105, 100, 95, 114, 101, 113, 117, 101, 115, 116];
+    let t_budget_exhausted: [byte; up_to 32] = [98, 117, 100, 103, 101, 116, 95, 101, 120, 104, 97, 117, 115, 116, 101, 100];
+    let t_provider_failure: [byte; up_to 32] = [112, 114, 111, 118, 105, 100, 101, 114, 95, 102, 97, 105, 108, 117, 114, 101];
+    let t_host_failure: [byte; up_to 32] = [104, 111, 115, 116, 95, 102, 97, 105, 108, 117, 114, 101];
+    let t_terminated: [byte; up_to 32] = [116, 101, 114, 109, 105, 110, 97, 116, 101, 100];
+    if tag == t_completed { return 0; }
+    if tag == t_program_failure { return 1; }
+    if tag == t_trap { return 2; }
+    if tag == t_capability_denied { return 3; }
+    if tag == t_unsupported { return 4; }
+    if tag == t_invalid_request { return 5; }
+    if tag == t_budget_exhausted { return 6; }
+    if tag == t_provider_failure { return 7; }
+    if tag == t_host_failure { return 8; }
+    if tag == t_terminated { return 9; }
+    return 10;
+}
+
+fn outcome_is_completed(code: u64) -> (result: bool) {
+    return code == 0;
+}
+
+fn batch_summary_init() -> (result: BatchSummary) {
+    return BatchSummary {
+        calls: 0,
+        completed: 0,
+        program_failure: 0,
+        trap: 0,
+        capability_denied: 0,
+        unsupported: 0,
+        invalid_request: 0,
+        budget_exhausted: 0,
+        provider_failure: 0,
+        host_failure: 0,
+        terminated: 0,
+        steps_total: 0,
+        steps_max: 0,
+        memory_cells_max: 0,
+        effects_total: 0,
+        call_depth_max: 0,
+        unrecognized_outcomes: 0,
+        overflowed: false,
+        valid: true
+    };
+}
+
+fn batch_summary_step(
+    current: BatchSummary,
+    code: u64,
+    steps: u64,
+    memory_cells: u64,
+    effects: u64,
+    call_depth: u64
+) -> (result: BatchSummary) {
+    let counted: BatchSummary = match code {
+        0 => BatchSummary { ..current, completed: current.completed +% 1 },
+        1 => BatchSummary { ..current, program_failure: current.program_failure +% 1 },
+        2 => BatchSummary { ..current, trap: current.trap +% 1 },
+        3 => BatchSummary { ..current, capability_denied: current.capability_denied +% 1 },
+        4 => BatchSummary { ..current, unsupported: current.unsupported +% 1 },
+        5 => BatchSummary { ..current, invalid_request: current.invalid_request +% 1 },
+        6 => BatchSummary { ..current, budget_exhausted: current.budget_exhausted +% 1 },
+        7 => BatchSummary { ..current, provider_failure: current.provider_failure +% 1 },
+        8 => BatchSummary { ..current, host_failure: current.host_failure +% 1 },
+        9 => BatchSummary { ..current, terminated: current.terminated +% 1 },
+        _ => BatchSummary { ..current, unrecognized_outcomes: current.unrecognized_outcomes +% 1 }
+    };
+    let max_val: u64 = 18446744073709551615;
+    let calls_ov: bool = current.calls == max_val;
+    let steps_ov: bool = steps > max_val -% current.steps_total;
+    let effects_ov: bool = effects > max_val -% current.effects_total;
+    let any_ov: bool = current.overflowed || calls_ov || steps_ov || effects_ov;
+    return BatchSummary {
+        ..counted,
+        calls: select(calls_ov, max_val, current.calls +% 1),
+        steps_total: select(steps_ov, max_val, current.steps_total +% steps),
+        steps_max: max_u64(current.steps_max, steps),
+        memory_cells_max: max_u64(current.memory_cells_max, memory_cells),
+        effects_total: select(effects_ov, max_val, current.effects_total +% effects),
+        call_depth_max: max_u64(current.call_depth_max, call_depth),
+        overflowed: any_ov,
+        valid: !any_ov && counted.unrecognized_outcomes == 0
+    };
+}

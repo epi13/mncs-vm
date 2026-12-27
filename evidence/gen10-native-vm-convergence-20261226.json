@@ -1,0 +1,95 @@
+{
+  "schema_version": "mncs.vm.native-convergence-evidence/1",
+  "generation": "gen-10",
+  "date": "2026-12-26",
+  "repository": "mncs-vm",
+  "baseline_commit": "062e3df",
+  "baseline": {
+    "host_source_files": 43,
+    "host_source_lines": 23513,
+    "host_languages": ["rust", "python"],
+    "native_mncs_files": 2,
+    "native_mncs_lines": 822,
+    "cargo_tests_passed": 136,
+    "cargo_tests_failed": 0,
+    "release_binary_bytes_x86_64_glibc": 27439728,
+    "alpine_musl_binary_bytes_x86_64": 17048872,
+    "alpine_musl_binary_bytes_aarch64": 13993688,
+    "alpine_guest_peak_rss_kib": {
+      "x86_64": 26444,
+      "aarch64": 25228
+    }
+  },
+  "converted": {
+    "host_source_files": 0,
+    "host_source_lines": 0,
+    "host_languages": [],
+    "native_implementation_modules": [
+      "src/vm/policy.mncs",
+      "src/vm/types.mncs",
+      "src/vm/scalar.mncs",
+      "src/vm/bytecode.mncs",
+      "src/vm/authority.mncs",
+      "src/vm/engine.mncs",
+      "src/vm/debug.mncs",
+      "src/vm/dag.mncs",
+      "src/vm/loader.mncs",
+      "src/vm/session.mncs",
+      "src/vm/cli.mncs"
+    ],
+    "native_test_suites": [
+      "tests/native/policy_tests.mncs",
+      "tests/native/scalar_tests.mncs",
+      "tests/native/engine_tests.mncs",
+      "tests/native/debug_dag_tests.mncs",
+      "tests/native/session_cli_tests.mncs",
+      "tests/native/loader_alpine_tests.mncs"
+    ],
+    "corpus_modules": [
+      "tests/corpus/arith.mncs",
+      "tests/corpus/clock.mncs",
+      "tests/corpus/fail.mncs",
+      "tests/corpus/generic.mncs",
+      "tests/corpus/perf.mncs",
+      "tests/corpus/shapes.mncs",
+      "tests/corpus/views.mncs"
+    ]
+  },
+  "bootstrap_and_runtime_measurements": {
+    "compiler": "mncs-compiler Gen-10 stage3.elf",
+    "entry_target": "mncs:0.2:function:mncs.vm.cli.v1::run_bytecode",
+    "vm_artifact_id": "sha256:66a2cccf84f29b0323b3bd01402c9ef9fa3c96654b9aa664c30f7037e871bad5",
+    "compile_to_vm_artifact_seconds": 10.906,
+    "c11_and_gcc_o2_seconds": 53.559,
+    "generated_c11_bytes": 1620253,
+    "standalone_elf_bytes": 696424,
+    "footprint_reduction_vs_rust_release": 39.4,
+    "peak_rss_kib": 3608,
+    "alpine_page_budget_direct_execution": {
+      "fits_true_ms": 0.96,
+      "fits_false_ms": 0.97,
+      "tamper_refused_ms": 0.63,
+      "batch_50_invocations_seconds": 0.050,
+      "throughput_calls_per_second": 991.8
+    }
+  },
+  "platform_capability_boundary": {
+    "vm_owned": [
+      "bytecode verification and decoding (MNCSVM01 and shared-node DAG)",
+      "SHA-256 content identity verification (via mncs.std.sha256.v1)",
+      "dense-slot SSA execution engine, scalar and aggregate semantics",
+      "deterministic resource metering (steps, call_depth, memory_cells, effects, iterations)",
+      "fail-closed capability enforcement and provider boundary mediation",
+      "live debugging state machine (breakpoints, stepping, inspection, transition digests)",
+      "session lifecycle, callable resolution, batch summary reduction, CLI dispatch"
+    ],
+    "external_platform_capabilities": [
+      "initial machine-code emission from MNCS VM artifact (transitional C11 target via mncs-compiler)",
+      "OS filesystem/process/socket transport and host clock (mncs-platform)",
+      "external cryptographic signature providers (mncs-crypto)"
+    ]
+  },
+  "pressures_recorded": [
+    "pressures/P-VM-GEN10-FLOAT-LIT.md"
+  ]
+}

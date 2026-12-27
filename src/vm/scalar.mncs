@@ -1,0 +1,560 @@
+mncs 0.19;
+
+// Canonical MNCS-native VM scalar evaluation semantics.
+//
+// Covers:
+// - Integer arithmetic: widths 1..64, signed & unsigned, all 10 ops
+//   (1=Add, 2=Sub, 3=Mul, 4=Div, 5=Rem, 6=BitAnd, 7=BitOr, 8=BitXor, 9=Shl, 10=Shr),
+//   all 4 intents (1=Checked, 2=Wrapping, 3=Saturating, 4=Trapping).
+// - Integer compare (1=Eq, 2=Ne, 3=Lt, 4=Le, 5=Gt, 6=Ge).
+// - Boolean op (11=And, 12=Or, 13=Xor), BooleanNot, BooleanCompare (1=Eq, 2=Ne).
+// - Byte bitwise (6=And, 7=Or, 8=Xor), Byte shift (9=Shl, 10=Shr), Byte compare (1..6).
+// - ByteSequenceCompare (1..6, unsigned lexicographic over ValuePool slices).
+// - Float64 arithmetic (1=Add, 2=Sub, 3=Mul, 4=Div), compare (1..6),
+//   intrinsics (1=Sin, 2=Cos, 3=Neg), with finite-value enforcement.
+// - Scalar Convert across int/bool/byte/f64.
+module mncs.vm.scalar.v1;
+
+use mncs.vm.types.v1 as types;
+
+record ScalarResult {
+    ok: bool,
+    value: types.VmValue,
+    outcome: types.VmOutcome
+}
+
+fn scalar_ok(val: types.VmValue) -> (result: ScalarResult) {
+    return ScalarResult { ok: true, value: val, outcome: types.outcome_completed() };
+}
+
+fn scalar_fail(out: types.VmOutcome) -> (result: ScalarResult) {
+    return ScalarResult { ok: false, value: types.unit_value(), outcome: out };
+}
+
+// Width mask for 1..64 bits.
+fn width_mask(bits: u64) -> (result: u64) {
+    if bits == 0 { return 0; }
+    if bits >= 64 { return 18446744073709551615; }
+    let one: u64 = 1;
+    let shifted: u64 = one << bits;
+    return shifted -% 1;
+}
+
+// Sign bit for 1..64 bits.
+fn sign_bit(bits: u64) -> (result: u64) {
+    if bits == 0 { return 0; }
+    if bits >= 64 { return 9223372036854775808; }
+    let one: u64 = 1;
+    let sh: u64 = bits -% 1;
+    return one << sh;
+}
+
+// Sign-extend a masked `bits`-wide two's-complement value to i64.
+fn sign_extend(raw: u64, bits: u64) -> (result: i64) {
+    let m: u64 = width_mask(bits);
+    let v: u64 = raw & m;
+    if bits >= 64 { return v as i64; }
+    let sb: u64 = sign_bit(bits);
+    if (v & sb) != 0 {
+        let neg_ext: u64 = v | (18446744073709551615 ^ m);
+        return neg_ext as i64;
+    }
+    return v as i64;
+}
+
+fn signed_min(bits: u64) -> (result: i64) {
+    if bits >= 64 { return 9223372036854775808 as i64; }
+    let sb: u64 = sign_bit(bits);
+    return sign_extend(sb, bits);
+}
+
+fn signed_max(bits: u64) -> (result: i64) {
+    if bits >= 64 { return 9223372036854775807; }
+    return (sign_bit(bits) -% 1) as i64;
+}
+
+// Unsigned integer arithmetic (widths 1..64).
+// intent: 1=Checked, 2=Wrapping, 3=Saturating, 4=Trapping
+fn eval_unsigned_int(
+    op: u64,
+    intent: u64,
+    bits: u64,
+    lhs_raw: u64,
+    rhs_raw: u64
+) -> (result: ScalarResult) {
+    if bits == 0 || bits > 64 {
+        return scalar_fail(types.outcome_unsupported(1));
+    }
+    let m: u64 = width_mask(bits);
+    let a: u64 = lhs_raw & m;
+    let b: u64 = rhs_raw & m;
+
+    // Bitwise ops never overflow.
+    if op == 6 { return scalar_ok(types.int_value(bits, false, (a & b) & m)); }
+    if op == 7 { return scalar_ok(types.int_value(bits, false, (a | b) & m)); }
+    if op == 8 { return scalar_ok(types.int_value(bits, false, (a ^ b) & m)); }
+
+    // Shifts.
+    if op == 9 {
+        if intent == 2 {
+            let amt: u64 = b % bits;
+            return scalar_ok(types.int_value(bits, false, (a << amt) & m));
+        }
+        if b >= bits { return scalar_fail(types.outcome_program_failure(101)); }
+        return scalar_ok(types.int_value(bits, false, (a << b) & m));
+    }
+    if op == 10 {
+        if intent == 2 {
+            let amt: u64 = b % bits;
+            return scalar_ok(types.int_value(bits, false, (a >> amt) & m));
+        }
+        if b >= bits { return scalar_fail(types.outcome_program_failure(102)); }
+        return scalar_ok(types.int_value(bits, false, (a >> b) & m));
+    }
+
+    // Division & Remainder: divide by zero always fails.
+    if op == 4 {
+        if b == 0 { return scalar_fail(types.outcome_program_failure(103)); }
+        return scalar_ok(types.int_value(bits, false, (a / b) & m));
+    }
+    if op == 5 {
+        if b == 0 { return scalar_fail(types.outcome_program_failure(104)); }
+        return scalar_ok(types.int_value(bits, false, (a % b) & m));
+    }
+
+    // Add.
+    if op == 1 {
+        let ov: bool = b > (m -% a);
+        if !ov { return scalar_ok(types.int_value(bits, false, (a +% b) & m)); }
+        if intent == 2 { return scalar_ok(types.int_value(bits, false, (a +% b) & m)); }
+        if intent == 3 { return scalar_ok(types.int_value(bits, false, m)); }
+        return scalar_fail(types.outcome_program_failure(105));
+    }
+
+    // Sub.
+    if op == 2 {
+        let ov: bool = a < b;
+        if !ov { return scalar_ok(types.int_value(bits, false, (a -% b) & m)); }
+        if intent == 2 { return scalar_ok(types.int_value(bits, false, (a -% b) & m)); }
+        if intent == 3 { return scalar_ok(types.int_value(bits, false, 0)); }
+        return scalar_fail(types.outcome_program_failure(106));
+    }
+
+    // Mul (division-guard overflow check, no 128-bit type required).
+    if op == 3 {
+        let ov: bool = b != 0 && a > (m / b);
+        if !ov { return scalar_ok(types.int_value(bits, false, (a *% b) & m)); }
+        if intent == 2 { return scalar_ok(types.int_value(bits, false, (a *% b) & m)); }
+        if intent == 3 { return scalar_ok(types.int_value(bits, false, m)); }
+        return scalar_fail(types.outcome_program_failure(107));
+    }
+
+    return scalar_fail(types.outcome_unsupported(2));
+}
+
+// Signed integer arithmetic (widths 1..64).
+fn eval_signed_int(
+    op: u64,
+    intent: u64,
+    bits: u64,
+    lhs_raw: u64,
+    rhs_raw: u64
+) -> (result: ScalarResult) {
+    if bits == 0 || bits > 64 {
+        return scalar_fail(types.outcome_unsupported(1));
+    }
+    let m: u64 = width_mask(bits);
+    let ua: u64 = lhs_raw & m;
+    let ub: u64 = rhs_raw & m;
+    let a: i64 = sign_extend(ua, bits);
+    let b: i64 = sign_extend(ub, bits);
+    let smin: i64 = signed_min(bits);
+    let smax: i64 = signed_max(bits);
+
+    // Bitwise ops.
+    if op == 6 { return scalar_ok(types.int_value(bits, true, (ua & ub) & m)); }
+    if op == 7 { return scalar_ok(types.int_value(bits, true, (ua | ub) & m)); }
+    if op == 8 { return scalar_ok(types.int_value(bits, true, (ua ^ ub) & m)); }
+
+    // Shifts.
+    if op == 9 {
+        if b < 0 { return scalar_fail(types.outcome_program_failure(111)); }
+        let sh: u64 = b as u64;
+        if intent == 2 {
+            let amt: u64 = sh % bits;
+            return scalar_ok(types.int_value(bits, true, (ua << amt) & m));
+        }
+        if sh >= bits { return scalar_fail(types.outcome_program_failure(111)); }
+        return scalar_ok(types.int_value(bits, true, (ua << sh) & m));
+    }
+    if op == 10 {
+        if b < 0 { return scalar_fail(types.outcome_program_failure(112)); }
+        let sh: u64 = b as u64;
+        let amt: u64 = select(intent == 2, sh % bits, sh);
+        if intent != 2 && sh >= bits { return scalar_fail(types.outcome_program_failure(112)); }
+        // Arithmetic right shift on i64, then mask to width.
+        let shifted: i64 = a >> amt;
+        return scalar_ok(types.int_value(bits, true, (shifted as u64) & m));
+    }
+
+    // Division & Remainder: b == 0 or (a == smin && b == -1) fails.
+    if op == 4 {
+        if b == 0 || (a == smin && b == -1) {
+            return scalar_fail(types.outcome_program_failure(113));
+        }
+        let q: i64 = a / b;
+        return scalar_ok(types.int_value(bits, true, (q as u64) & m));
+    }
+    if op == 5 {
+        if b == 0 || (a == smin && b == -1) {
+            return scalar_fail(types.outcome_program_failure(114));
+        }
+        let r: i64 = a % b;
+        return scalar_ok(types.int_value(bits, true, (r as u64) & m));
+    }
+
+    // Add.
+    if op == 1 {
+        let ov_pos: bool = b > 0 && a > smax -% b;
+        let ov_neg: bool = b < 0 && a < smin -% b;
+        if !ov_pos && !ov_neg {
+            return scalar_ok(types.int_value(bits, true, ((a +% b) as u64) & m));
+        }
+        if intent == 2 { return scalar_ok(types.int_value(bits, true, ((a +% b) as u64) & m)); }
+        if intent == 3 {
+            let sat: i64 = select(ov_pos, smax, smin);
+            return scalar_ok(types.int_value(bits, true, (sat as u64) & m));
+        }
+        return scalar_fail(types.outcome_program_failure(115));
+    }
+
+    // Sub.
+    if op == 2 {
+        let ov_pos: bool = b < 0 && a > smax +% b;
+        let ov_neg: bool = b > 0 && a < smin +% b;
+        if !ov_pos && !ov_neg {
+            return scalar_ok(types.int_value(bits, true, ((a -% b) as u64) & m));
+        }
+        if intent == 2 { return scalar_ok(types.int_value(bits, true, ((a -% b) as u64) & m)); }
+        if intent == 3 {
+            let sat: i64 = select(ov_pos, smax, smin);
+            return scalar_ok(types.int_value(bits, true, (sat as u64) & m));
+        }
+        return scalar_fail(types.outcome_program_failure(116));
+    }
+
+    // Mul (division-guard signed overflow check).
+    if op == 3 {
+        if a == 0 || b == 0 {
+            return scalar_ok(types.int_value(bits, true, 0));
+        }
+        let neg_res: bool = (a < 0) != (b < 0);
+        let ov_pp: bool = a > 0 && b > 0 && a > (smax / b);
+        let ov_nn: bool = a < 0 && b < 0 && a < (smax / b);
+        let ov_pn: bool = a > 0 && b < 0 && b < (smin / a);
+        let ov_np: bool = a < 0 && b > 0 && a < (smin / b);
+        let ov: bool = ov_pp || ov_nn || ov_pn || ov_np;
+        if !ov {
+            return scalar_ok(types.int_value(bits, true, ((a *% b) as u64) & m));
+        }
+        if intent == 2 { return scalar_ok(types.int_value(bits, true, ((a *% b) as u64) & m)); }
+        if intent == 3 {
+            let sat: i64 = select(neg_res, smin, smax);
+            return scalar_ok(types.int_value(bits, true, (sat as u64) & m));
+        }
+        return scalar_fail(types.outcome_program_failure(117));
+    }
+
+    return scalar_fail(types.outcome_unsupported(2));
+}
+
+fn eval_int_op(
+    op: u64,
+    intent: u64,
+    bits: u64,
+    signed: bool,
+    lhs: types.VmValue,
+    rhs: types.VmValue
+) -> (result: ScalarResult) {
+    if lhs.kind != 3 || rhs.kind != 3 {
+        return scalar_fail(types.outcome_trap(201));
+    }
+    if signed {
+        return eval_signed_int(op, intent, bits, lhs.scalar, rhs.scalar);
+    }
+    return eval_unsigned_int(op, intent, bits, lhs.scalar, rhs.scalar);
+}
+
+// Compare predicate: 1=Eq, 2=Ne, 3=Lt, 4=Le, 5=Gt, 6=Ge
+fn eval_int_cmp(
+    pred: u64,
+    bits: u64,
+    signed: bool,
+    lhs: types.VmValue,
+    rhs: types.VmValue
+) -> (result: ScalarResult) {
+    if lhs.kind != 3 || rhs.kind != 3 {
+        return scalar_fail(types.outcome_trap(202));
+    }
+    if pred < 1 || pred > 6 {
+        return scalar_fail(types.outcome_unsupported(3));
+    }
+    if signed {
+        let a: i64 = sign_extend(lhs.scalar, bits);
+        let b: i64 = sign_extend(rhs.scalar, bits);
+        let res: bool = match pred {
+            1 => a == b,
+            2 => a != b,
+            3 => a < b,
+            4 => a <= b,
+            5 => a > b,
+            6 => a >= b,
+            _ => false
+        };
+        return scalar_ok(types.bool_value(res));
+    }
+    let m: u64 = width_mask(bits);
+    let a: u64 = lhs.scalar & m;
+    let b: u64 = rhs.scalar & m;
+    let res: bool = match pred {
+        1 => a == b,
+        2 => a != b,
+        3 => a < b,
+        4 => a <= b,
+        5 => a > b,
+        6 => a >= b,
+        _ => false
+    };
+    return scalar_ok(types.bool_value(res));
+}
+
+fn eval_bool_op(op: u64, lhs: types.VmValue, rhs: types.VmValue) -> (result: ScalarResult) {
+    if lhs.kind != 1 || rhs.kind != 1 {
+        return scalar_fail(types.outcome_trap(203));
+    }
+    let a: bool = lhs.scalar != 0;
+    let b: bool = rhs.scalar != 0;
+    if op == 11 { return scalar_ok(types.bool_value(a && b)); }
+    if op == 12 { return scalar_ok(types.bool_value(a || b)); }
+    if op == 13 { return scalar_ok(types.bool_value(a != b)); }
+    return scalar_fail(types.outcome_unsupported(4));
+}
+
+fn eval_bool_not(val: types.VmValue) -> (result: ScalarResult) {
+    if val.kind != 1 { return scalar_fail(types.outcome_trap(204)); }
+    return scalar_ok(types.bool_value(val.scalar == 0));
+}
+
+fn eval_bool_cmp(pred: u64, lhs: types.VmValue, rhs: types.VmValue) -> (result: ScalarResult) {
+    if lhs.kind != 1 || rhs.kind != 1 { return scalar_fail(types.outcome_trap(205)); }
+    let a: bool = lhs.scalar != 0;
+    let b: bool = rhs.scalar != 0;
+    if pred == 1 { return scalar_ok(types.bool_value(a == b)); }
+    if pred == 2 { return scalar_ok(types.bool_value(a != b)); }
+    return scalar_fail(types.outcome_unsupported(5));
+}
+
+fn eval_byte_bitwise(op: u64, lhs: types.VmValue, rhs: types.VmValue) -> (result: ScalarResult) {
+    if lhs.kind != 2 || rhs.kind != 2 { return scalar_fail(types.outcome_trap(206)); }
+    let a: u64 = lhs.scalar & 255;
+    let b: u64 = rhs.scalar & 255;
+    if op == 6 { return scalar_ok(types.byte_value((a & b) as byte)); }
+    if op == 7 { return scalar_ok(types.byte_value((a | b) as byte)); }
+    if op == 8 { return scalar_ok(types.byte_value((a ^ b) as byte)); }
+    return scalar_fail(types.outcome_unsupported(6));
+}
+
+fn eval_byte_shift(op: u64, lhs: types.VmValue, rhs: types.VmValue) -> (result: ScalarResult) {
+    if lhs.kind != 2 || rhs.kind != 2 { return scalar_fail(types.outcome_trap(207)); }
+    let a: u64 = lhs.scalar & 255;
+    let b: u64 = rhs.scalar & 255;
+    if b >= 8 { return scalar_fail(types.outcome_program_failure(121)); }
+    if op == 9 { return scalar_ok(types.byte_value(((a << b) & 255) as byte)); }
+    if op == 10 { return scalar_ok(types.byte_value(((a >> b) & 255) as byte)); }
+    return scalar_fail(types.outcome_unsupported(7));
+}
+
+fn eval_byte_cmp(pred: u64, lhs: types.VmValue, rhs: types.VmValue) -> (result: ScalarResult) {
+    if lhs.kind != 2 || rhs.kind != 2 { return scalar_fail(types.outcome_trap(208)); }
+    let a: u64 = lhs.scalar & 255;
+    let b: u64 = rhs.scalar & 255;
+    if pred < 1 || pred > 6 { return scalar_fail(types.outcome_unsupported(8)); }
+    let res: bool = match pred {
+        1 => a == b,
+        2 => a != b,
+        3 => a < b,
+        4 => a <= b,
+        5 => a > b,
+        6 => a >= b,
+        _ => false
+    };
+    return scalar_ok(types.bool_value(res));
+}
+
+fn compare_byte_seq_chunk(
+    lhs_off: u64,
+    rhs_off: u64,
+    start: u64,
+    min_len: u64,
+    pool: types.ValuePool
+) -> (result: u64) {
+    iterate j up_to 64 carrying ord: u64 = 0 {
+        let pos: u64 = start +% j;
+        if pos >= min_len || ord != 0 { return ord; }
+        let lb: u64 = pool.items[lhs_off +% pos].scalar & 255;
+        let rb: u64 = pool.items[rhs_off +% pos].scalar & 255;
+        let step_ord: u64 = select(lb < rb, 1, select(lb > rb, 2, 0));
+        next ord = step_ord;
+    }
+    return ord;
+}
+
+// Unsigned lexicographic comparison of two byte sequences stored in ValuePool.
+fn eval_byte_seq_cmp(
+    pred: u64,
+    lhs: types.VmValue,
+    rhs: types.VmValue,
+    pool: types.ValuePool
+) -> (result: ScalarResult) {
+    if (lhs.kind != 7 && lhs.kind != 8) || (rhs.kind != 7 && rhs.kind != 8) {
+        return scalar_fail(types.outcome_trap(209));
+    }
+    if pred < 1 || pred > 6 { return scalar_fail(types.outcome_unsupported(9)); }
+    let min_len: u64 = select(lhs.pool_len < rhs.pool_len, lhs.pool_len, rhs.pool_len);
+    // ord: 0 = equal so far, 1 = lhs < rhs, 2 = lhs > rhs
+    iterate blk up_to 64 carrying ord: u64 = 0 {
+        let base: u64 = blk *% 64;
+        if base >= min_len || ord != 0 { return scalar_ok(types.bool_value(match_ord(pred, ord, lhs.pool_len, rhs.pool_len))); }
+        next ord = compare_byte_seq_chunk(lhs.pool_offset, rhs.pool_offset, base, min_len, pool);
+    }
+    return scalar_ok(types.bool_value(match_ord(pred, ord, lhs.pool_len, rhs.pool_len)));
+}
+
+fn match_ord(pred: u64, ord: u64, lhs_len: u64, rhs_len: u64) -> (result: bool) {
+    let len_ord: u64 = select(lhs_len < rhs_len, 1, select(lhs_len > rhs_len, 2, 0));
+    let final_ord: u64 = select(ord != 0, ord, len_ord);
+    return match pred {
+        1 => final_ord == 0,
+        2 => final_ord != 0,
+        3 => final_ord == 1,
+        4 => final_ord == 0 || final_ord == 1,
+        5 => final_ord == 2,
+        6 => final_ord == 0 || final_ord == 2,
+        _ => false
+    };
+}
+
+fn f64_is_finite(x: f64) -> (result: bool) {
+    // IEEE-754: finite iff x == x (not NaN) and (x - x) == 0.0 (not +-Inf).
+    return x == x && (x - x) == 0.0;
+}
+
+// Float64 binary ops: 1=Add, 2=Sub, 3=Mul, 4=Div
+fn eval_float_op(op: u64, lhs: types.VmValue, rhs: types.VmValue) -> (result: ScalarResult) {
+    if lhs.kind != 4 || rhs.kind != 4 { return scalar_fail(types.outcome_trap(210)); }
+    let a: f64 = lhs.float_val;
+    let b: f64 = rhs.float_val;
+    if !f64_is_finite(a) || !f64_is_finite(b) {
+        return scalar_fail(types.outcome_program_failure(131));
+    }
+    if op == 4 && b == 0.0 {
+        return scalar_fail(types.outcome_program_failure(132));
+    }
+    if op < 1 || op > 4 { return scalar_fail(types.outcome_unsupported(10)); }
+    let out: f64 = match op {
+        1 => a + b,
+        2 => a - b,
+        3 => a * b,
+        4 => a / b,
+        _ => 0.0
+    };
+    if !f64_is_finite(out) {
+        return scalar_fail(types.outcome_program_failure(133));
+    }
+    return scalar_ok(types.float_value(out));
+}
+
+fn eval_float_cmp(pred: u64, lhs: types.VmValue, rhs: types.VmValue) -> (result: ScalarResult) {
+    if lhs.kind != 4 || rhs.kind != 4 { return scalar_fail(types.outcome_trap(211)); }
+    let a: f64 = lhs.float_val;
+    let b: f64 = rhs.float_val;
+    if !f64_is_finite(a) || !f64_is_finite(b) {
+        return scalar_fail(types.outcome_program_failure(134));
+    }
+    if pred < 1 || pred > 6 { return scalar_fail(types.outcome_unsupported(11)); }
+    let res: bool = match pred {
+        1 => a == b,
+        2 => a != b,
+        3 => a < b,
+        4 => a <= b,
+        5 => a > b,
+        6 => a >= b,
+        _ => false
+    };
+    return scalar_ok(types.bool_value(res));
+}
+
+// Float64 intrinsics: 1=Sin, 2=Cos, 3=Neg
+fn eval_float_intrinsic(op: u64, arg: types.VmValue) -> (result: ScalarResult) {
+    if arg.kind != 4 { return scalar_fail(types.outcome_trap(212)); }
+    let x: f64 = arg.float_val;
+    if !f64_is_finite(x) {
+        return scalar_fail(types.outcome_program_failure(135));
+    }
+    if op == 1 {
+        let r: f64 = sin(x);
+        if !f64_is_finite(r) { return scalar_fail(types.outcome_program_failure(136)); }
+        return scalar_ok(types.float_value(r));
+    }
+    if op == 2 {
+        let r: f64 = cos(x);
+        if !f64_is_finite(r) { return scalar_fail(types.outcome_program_failure(136)); }
+        return scalar_ok(types.float_value(r));
+    }
+    if op == 3 {
+        let r: f64 = neg(x);
+        if !f64_is_finite(r) { return scalar_fail(types.outcome_program_failure(136)); }
+        return scalar_ok(types.float_value(r));
+    }
+    return scalar_fail(types.outcome_unsupported(12));
+}
+
+// Scalar conversion: int<->int, int<->byte, int<->bool, byte<->bool.
+fn eval_convert(val: types.VmValue, target: types.VmType) -> (result: ScalarResult) {
+    // Target Bool
+    if target.kind == 1 {
+        if val.kind == 1 { return scalar_ok(val); }
+        if val.kind == 2 || val.kind == 3 {
+            return scalar_ok(types.bool_value(val.scalar != 0));
+        }
+        return scalar_fail(types.outcome_unsupported(13));
+    }
+    // Target Byte
+    if target.kind == 2 {
+        if val.kind == 2 { return scalar_ok(val); }
+        if val.kind == 1 { return scalar_ok(types.byte_value(val.scalar as byte)); }
+        if val.kind == 3 {
+            return scalar_ok(types.byte_value((val.scalar & 255) as byte));
+        }
+        return scalar_fail(types.outcome_unsupported(13));
+    }
+    // Target Int
+    if target.kind == 3 {
+        let m: u64 = width_mask(target.bits);
+        if val.kind == 1 || val.kind == 2 {
+            return scalar_ok(types.int_value(target.bits, target.signed, val.scalar & m));
+        }
+        if val.kind == 3 {
+            let ext: u64 = (sign_extend(val.scalar, val.bits) as u64) & m;
+            let zext: u64 = val.scalar & m;
+            return scalar_ok(types.int_value(target.bits, target.signed, select(val.signed, ext, zext)));
+        }
+        return scalar_fail(types.outcome_unsupported(13));
+    }
+    // Target Float64
+    if target.kind == 4 {
+        if val.kind == 4 { return scalar_ok(val); }
+        return scalar_fail(types.outcome_unsupported(13));
+    }
+    return scalar_fail(types.outcome_unsupported(13));
+}

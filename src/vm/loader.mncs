@@ -1,0 +1,246 @@
+mncs 0.19;
+
+// Canonical MNCS-native direct bytecode stream decoder (`MNCSVM01`).
+//
+// Decodes a compact, self-verifying binary VM bytecode image (`[byte; up_to 4096]`)
+// directly into a structurally verified `VmProgram` without requiring JSON parsing
+// or a C11 compiler on the execution target (such as `mncs-alpine` / RPi Zero 2 W).
+//
+// Wire layout (little-endian):
+//   [0..8]   magic "MNCSVM01"
+//   [8..40]  SHA-256 content digest of payload bytes [40..len]
+//   [40..42] function_count (u16), block_count (u16)
+//   [42..44] instr_count (u16), arg_slot_count (u16)
+//   [44..46] callable_count (u16), iter_count (u16)
+//   followed by fixed-width packed records:
+//     FunctionDef: 14 bytes (7 x u16)
+//     BlockDef:    24 bytes (12 x u16)
+//     InstrDef:    24 bytes (opcode, dst, src0, src1, src2, op_code, intent, aux, aux2, arg_start, arg_count as u16 + imm_u64 as u64? packed as 12 x u16 = 24 bytes, or 32 bytes with u64 imm)
+//     ArgSlot:     2 bytes (u16)
+//     CallableDef: 24 bytes (name_hash: u64, fn_id_hash: u64, fn_index: u16, flags: u16, pad: u32)
+module mncs.vm.loader.v1;
+
+use mncs.vm.types.v1 as types;
+use mncs.vm.bytecode.v1 as bc;
+use mncs.vm.dag.v1 as dag;
+
+record DecodeResult {
+    ok: bool,
+    status: u64,
+    program: bc.VmProgram
+}
+
+fn read_u16_le(buf: [byte; up_to 4096], off: u64) -> (result: u64) {
+    if off +% 2 > buf.len { return 0; }
+    let b0: u64 = buf[off] as u64;
+    let b1: u64 = buf[off +% 1] as u64;
+    return b0 | (b1 << 8);
+}
+
+fn read_u64_le(buf: [byte; up_to 4096], off: u64) -> (result: u64) {
+    if off +% 8 > buf.len { return 0; }
+    let b0: u64 = buf[off] as u64;
+    let b1: u64 = buf[off +% 1] as u64;
+    let b2: u64 = buf[off +% 2] as u64;
+    let b3: u64 = buf[off +% 3] as u64;
+    let b4: u64 = buf[off +% 4] as u64;
+    let b5: u64 = buf[off +% 5] as u64;
+    let b6: u64 = buf[off +% 6] as u64;
+    let b7: u64 = buf[off +% 7] as u64;
+    return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+        | (b4 << 32) | (b5 << 40) | (b6 << 48) | (b7 << 56);
+}
+
+fn check_magic(buf: [byte; up_to 4096]) -> (result: bool) {
+    if buf.len < 52 { return false; }
+    // "MNCSVM01" = [77, 78, 67, 83, 86, 77, 48, 49]
+    let hdr: [byte; up_to 8] = buf[0..8];
+    let expected: [byte; up_to 8] = [77, 78, 67, 83, 86, 77, 48, 49];
+    return hdr == expected;
+}
+
+fn read_digest_32(buf: [byte; up_to 4096], off: u64) -> (result: [byte; 32]) {
+    iterate i up_to 32 carrying out: [byte; 32] = [0; 32] {
+        let b: byte = select(off +% i < buf.len, buf[off +% i], 0);
+        next out = replace(out, i, b);
+    }
+    return out;
+}
+
+fn decode_functions(
+    buf: [byte; up_to 4096],
+    off: u64,
+    count: u64,
+    prog: bc.VmProgram
+) -> (result: bc.VmProgram) {
+    let bf: bc.FunctionDef = bc.blank_function();
+    iterate i up_to 32 carrying p: bc.VmProgram = prog {
+        if i >= count { return p; }
+        let base: u64 = off +% (i *% 14);
+        let f: bc.FunctionDef = bc.FunctionDef {
+            entry_block: read_u16_le(buf, base),
+            param_count: read_u16_le(buf, base +% 2),
+            slot_count: read_u16_le(buf, base +% 4),
+            block_start: read_u16_le(buf, base +% 6),
+            block_count: read_u16_le(buf, base +% 8),
+            iter_start: read_u16_le(buf, base +% 10),
+            iter_count: read_u16_le(buf, base +% 12)
+        };
+        next p = bc.VmProgram { ..p, functions: replace(p.functions, i, f) };
+    }
+    return p;
+}
+
+fn decode_blocks(
+    buf: [byte; up_to 4096],
+    off: u64,
+    count: u64,
+    prog: bc.VmProgram
+) -> (result: bc.VmProgram) {
+    iterate i up_to 64 carrying p: bc.VmProgram = prog {
+        if i >= count { return p; }
+        let base: u64 = off +% (i *% 24);
+        let flags: u64 = read_u16_le(buf, base +% 10);
+        let b: bc.BlockDef = bc.BlockDef {
+            param_slot_start: read_u16_le(buf, base),
+            param_count: read_u16_le(buf, base +% 2),
+            instr_start: read_u16_le(buf, base +% 4),
+            instr_count: read_u16_le(buf, base +% 6),
+            term_kind: read_u16_le(buf, base +% 8),
+            term_cond: flags & 255,
+            term_has_value: (flags & 256) != 0,
+            term_target0: read_u16_le(buf, base +% 12),
+            term_target1: read_u16_le(buf, base +% 14),
+            term_arg_start: read_u16_le(buf, base +% 16),
+            term_arg_count: read_u16_le(buf, base +% 18),
+            term_else_arg_start: read_u16_le(buf, base +% 20),
+            term_else_arg_count: read_u16_le(buf, base +% 22),
+            term_failure_code: read_u16_le(buf, base +% 12)
+        };
+        next p = bc.VmProgram { ..p, blocks: replace(p.blocks, i, b) };
+    }
+    return p;
+}
+
+fn decode_instrs(
+    buf: [byte; up_to 4096],
+    off: u64,
+    count: u64,
+    prog: bc.VmProgram
+) -> (result: bc.VmProgram) {
+    let bi: bc.InstrDef = bc.blank_instr();
+    iterate i up_to 64 carrying p: bc.VmProgram = prog {
+        if i >= count { return p; }
+        let base: u64 = off +% (i *% 32);
+        let ty_kind: u64 = read_u16_le(buf, base +% 22) & 15;
+        let ty_bits: u64 = (read_u16_le(buf, base +% 22) >> 4) & 127;
+        let ty_signed: bool = (read_u16_le(buf, base +% 22) & 2048) != 0;
+        let imm: u64 = read_u64_le(buf, base +% 24);
+        let inst: bc.InstrDef = bc.InstrDef {
+            ..bi,
+            opcode: read_u16_le(buf, base),
+            dst: read_u16_le(buf, base +% 2),
+            src0: read_u16_le(buf, base +% 4),
+            src1: read_u16_le(buf, base +% 6),
+            src2: read_u16_le(buf, base +% 8),
+            op_code: read_u16_le(buf, base +% 10),
+            intent: read_u16_le(buf, base +% 12),
+            aux: read_u16_le(buf, base +% 14),
+            aux2: read_u16_le(buf, base +% 16),
+            arg_start: read_u16_le(buf, base +% 18),
+            arg_count: read_u16_le(buf, base +% 20),
+            imm_u64: imm,
+            imm_bool: imm != 0,
+            result_ty: types.VmType {
+                kind: ty_kind, bits: ty_bits, signed: ty_signed,
+                bound_kind: 0, bound_len: 0, schema_id: 0
+            }
+        };
+        next p = bc.VmProgram { ..p, instrs: replace(p.instrs, i, inst) };
+    }
+    return p;
+}
+
+fn decode_arg_slots(
+    buf: [byte; up_to 4096],
+    off: u64,
+    count: u64,
+    prog: bc.VmProgram
+) -> (result: bc.VmProgram) {
+    iterate i up_to 64 carrying p: bc.VmProgram = prog {
+        if i >= count { return p; }
+        let slot: u64 = read_u16_le(buf, off +% (i *% 2));
+        next p = bc.VmProgram { ..p, arg_slots: replace(p.arg_slots, i, slot) };
+    }
+    return p;
+}
+
+fn decode_callables(
+    buf: [byte; up_to 4096],
+    off: u64,
+    count: u64,
+    prog: bc.VmProgram
+) -> (result: bc.VmProgram) {
+    iterate i up_to 32 carrying p: bc.VmProgram = prog {
+        if i >= count { return p; }
+        let base: u64 = off +% (i *% 24);
+        let c: bc.CallableDef = bc.CallableDef {
+            name_hash: read_u64_le(buf, base),
+            fn_id_hash: read_u64_le(buf, base +% 8),
+            fn_index: read_u16_le(buf, base +% 16),
+            is_generic: (read_u16_le(buf, base +% 18) & 1) != 0,
+            type_args_hash: read_u16_le(buf, base +% 20)
+        };
+        next p = bc.VmProgram { ..p, callables: replace(p.callables, i, c) };
+    }
+    return p;
+}
+
+// Decode and verify a self-contained binary MNCSVM01 bytecode image.
+fn decode_bytecode(buf: [byte; up_to 4096]) -> (result: DecodeResult) {
+    let empty: bc.VmProgram = bc.program_init();
+    if !check_magic(buf) {
+        return DecodeResult { ok: false, status: 1, program: empty };
+    }
+    let expected_digest: [byte; 32] = read_digest_32(buf, 8);
+    let payload: [byte; up_to 4096] = buf[40..buf.len];
+    if !dag.verify_artifact_identity(payload, expected_digest) {
+        return DecodeResult { ok: false, status: 5, program: empty };
+    }
+    let fn_cnt: u64 = read_u16_le(buf, 40);
+    let blk_cnt: u64 = read_u16_le(buf, 42);
+    let inst_cnt: u64 = read_u16_le(buf, 44);
+    let arg_cnt: u64 = read_u16_le(buf, 46);
+    let call_cnt: u64 = read_u16_le(buf, 48);
+    if fn_cnt == 0 || fn_cnt > 32 || blk_cnt > 64 || inst_cnt > 64 || arg_cnt > 64 || call_cnt > 32 {
+        return DecodeResult { ok: false, status: 1, program: empty };
+    }
+    let fn_off: u64 = 52;
+    let blk_off: u64 = fn_off +% (fn_cnt *% 14);
+    let inst_off: u64 = blk_off +% (blk_cnt *% 24);
+    let arg_off: u64 = inst_off +% (inst_cnt *% 32);
+    let call_off: u64 = arg_off +% (arg_cnt *% 2);
+    let total_end: u64 = call_off +% (call_cnt *% 24);
+    if total_end > buf.len {
+        return DecodeResult { ok: false, status: 1, program: empty };
+    }
+    let p1: bc.VmProgram = bc.VmProgram {
+        ..empty,
+        artifact_digest: expected_digest,
+        function_count: fn_cnt,
+        block_count: blk_cnt,
+        instr_count: inst_cnt,
+        arg_slot_count: arg_cnt,
+        callable_count: call_cnt
+    };
+    let p2: bc.VmProgram = decode_functions(buf, fn_off, fn_cnt, p1);
+    let p3: bc.VmProgram = decode_blocks(buf, blk_off, blk_cnt, p2);
+    let p4: bc.VmProgram = decode_instrs(buf, inst_off, inst_cnt, p3);
+    let p5: bc.VmProgram = decode_arg_slots(buf, arg_off, arg_cnt, p4);
+    let p6: bc.VmProgram = decode_callables(buf, call_off, call_cnt, p5);
+    let ver: bc.VerifyResult = bc.verify_program(p6);
+    if !ver.ok {
+        return DecodeResult { ok: false, status: ver.status, program: p6 };
+    }
+    return DecodeResult { ok: true, status: 0, program: p6 };
+}
