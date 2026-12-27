@@ -22,6 +22,50 @@ fn text(p: types.ValuePool, v: types.VmValue) -> (result: Text) {
     return Text { valid: true, data: buf[0..1024] };
 }
 
+// Read one bounded page without materializing the whole capture. Exhausting
+// a snapshot says nothing about EOF or the provider's truncation flag.
+record Page { valid: bool, data: [byte; up_to 256], cursor: u64, more: bool }
+fn page(p: types.ValuePool, v: types.VmValue, at: u64) -> (result: Page) {
+    let bad: Page = Page { valid: false, data: [], cursor: at, more: false };
+    if !range_ok(p,v) || (v.kind != 7 && v.kind != 8) || v.aux != 2
+        || v.pool_len > v.aux2 || at > v.pool_len { return bad; }
+    let end: u64 = select(v.pool_len - at > 256,at + 256,v.pool_len);
+    iterate i up_to 256 carrying buf: [byte;256] = [0;256] {
+        if at+i == end { return Page { valid: true, data: buf[0..i], cursor: end, more: false }; }
+        let cell: types.VmValue = p.items[v.pool_offset+at+i];
+        if cell.kind != 2 || cell.scalar > 255 { return bad; }
+        next buf = replace(buf,i,cell.scalar as byte);
+    }
+    return Page { valid: true, data: buf[0..256], cursor: end, more: end < v.pool_len };
+}
+
+record Input { valid: bool, data: [byte; up_to 4096] }
+fn input_bytes(p: types.ValuePool, v: types.VmValue) -> (result: Input) {
+    iterate i up_to 16 carrying buf: [byte;4096] = [0;4096] {
+        let part: Page = page(p,v,i*256);
+        if !part.valid { return Input { valid: false, data: [] }; }
+        let joined: [byte;4096] = copy_span(buf,i*256,part.data,0,part.data.len);
+        if !part.more { return Input { valid: true, data: joined[0..part.cursor] }; }
+        next buf = joined;
+    }
+    return Input { valid: false, data: [] };
+}
+
+record Chunks { valid: bool, data: [[byte; up_to 4096]; up_to 256] }
+fn chunk_list(p: types.ValuePool, v: types.VmValue, count: u64) -> (result: Chunks) {
+    let bad: Chunks = Chunks { valid: false, data: [] };
+    if v.kind != 7 || v.aux != 7 || v.pool_len != count || count > 256
+        || count > v.aux2 || !range_ok(p,v) { return bad; }
+    let empty: [byte; up_to 4096] = [];
+    iterate i up_to 256 carrying chunks: [[byte; up_to 4096];256] = [empty;256] {
+        if i == count { return Chunks { valid: true, data: chunks[0..i] }; }
+        let part: Input = input_bytes(p,p.items[v.pool_offset+i]);
+        if !part.valid { return bad; }
+        next chunks = replace(chunks,i,part.data);
+    }
+    return Chunks { valid: true, data: chunks[0..256] };
+}
+
 fn word(v: types.VmValue) -> (result: bool) {
     return v.kind == 3 && !v.signed && v.bits == 64;
 }
@@ -38,16 +82,16 @@ fn decode(p: types.ValuePool, v: types.VmValue) -> (result: Launch) {
     let i: u64 = v.pool_offset;
     let program: Text = text(p,p.items[i]);
     let cwd: Text = text(p,p.items[i+3]);
-    let input: Text = text(p,p.items[i+7]);
+    let input: Input = input_bytes(p,p.items[i+7]);
     let argv: types.VmValue = p.items[i+1];
     let resources: types.VmValue = p.items[i+6];
     let env: types.VmValue = p.items[i+4];
-    let chunks: types.VmValue = p.items[i+8];
+    let chunks: Chunks = chunk_list(p,p.items[i+8],p.items[i+9].scalar);
     if !program.valid || program.data.len == 0 || !cwd.valid || !input.valid
         || !range_ok(p,argv) || argv.kind != 7 || argv.aux != 7 || argv.pool_len > 256 || argv.pool_len > argv.aux2
         || !word(p.items[i+2]) || argv.pool_len != p.items[i+2].scalar
         || env.kind != 7 || env.aux != 5 || env.pool_len != 0 || !word(p.items[i+5]) || p.items[i+5].scalar != 0
-        || chunks.kind != 7 || chunks.aux != 7 || chunks.pool_len != 0 || !word(p.items[i+9]) || p.items[i+9].scalar != 0
+        || !chunks.valid || !word(p.items[i+9])
         || !word(p.items[i+10]) || !word(p.items[i+11]) || !word(p.items[i+12])
         || p.items[i+10].scalar > 1024 || p.items[i+11].scalar > 1024 || p.items[i+12].scalar == 0
         || resources.kind != 5 || resources.aux != 2 || resources.pool_len != 5 || !range_ok(p,resources) { return bad; }
@@ -57,7 +101,8 @@ fn decode(p: types.ValuePool, v: types.VmValue) -> (result: Launch) {
         memory_high_bytes: p.items[j].scalar, memory_max_bytes: p.items[j+1].scalar,
         swap_max_bytes: p.items[j+2].scalar, has_swap_max: p.items[j+3].scalar == 1, process_max: p.items[j+4].scalar };
     let req: proc.ProcessRequest = proc.ProcessRequest { ..empty, program: program.data, current_dir: cwd.data,
-        resources: limits, stdin: input.data, stdout_limit: p.items[i+10].scalar, stderr_limit: p.items[i+11].scalar,
+        resources: limits, stdin: input.data, stdin_chunks: chunks.data,
+        stdin_chunk_count: chunks.data.len, stdout_limit: p.items[i+10].scalar, stderr_limit: p.items[i+11].scalar,
         deadline_ms: p.items[i+12].scalar, argv_count: argv.pool_len };
     let blank: [byte; up_to 1024] = [];
     iterate k up_to 256 carrying values: [[byte; up_to 1024];256] = [blank;256] {

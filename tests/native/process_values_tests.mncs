@@ -48,3 +48,23 @@ test cumulative_output_is_append_only() -> (result: TestResult) {
         && early.data == [65] && late.data == [65,0,255] && err.pool.items[4].scalar == 66
         && !changed.ok && !shorter.ok && !longer.ok,20903));
 }
+
+test pages_and_ordered_chunks() -> (result: TestResult) {
+    let first: args.Span = args.bytes(types.pool_init(),[65;256],4096);
+    let last: args.Span = args.bytes(first.pool,[0,255],4096);
+    let all: types.VmValue = types.sequence_value(2,4096,0,258,258);
+    let a: values.Page = values.page(last.pool,all,0);
+    let b: values.Page = values.page(last.pool,all,a.cursor);
+    let end: values.Page = values.page(last.pool,all,b.cursor);
+    let past: values.Page = values.page(last.pool,all,259);
+    let left: types.PoolAllocResult = types.pool_push(last.pool,last.value);
+    let right: types.PoolAllocResult = types.pool_push(left.pool,all);
+    let list: types.VmValue = types.sequence_value(7,256,258,2,2);
+    let pieces: values.Chunks = values.chunk_list(right.pool,list,2);
+    let wrong: values.Chunks = values.chunk_list(right.pool,list,1);
+    let foreign: values.Chunks = values.chunk_list(left.pool,list,2);
+    if !pieces.valid || pieces.data.len != 2 { return from_assertion(equals_bool(true,false,20904)); }
+    return from_assertion(equals_bool(true,a.valid && a.more && a.cursor == 256 && b.valid && !b.more
+        && b.data == [0,255] && end.valid && end.data.len == 0 && !past.valid
+        && pieces.data[0] == [0,255] && pieces.data[1].len == 258 && !wrong.valid && !foreign.valid,20905));
+}

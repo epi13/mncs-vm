@@ -89,7 +89,8 @@ and resource record indices are 3 and 2. The decoder validates pool ranges,
 word widths, counts, byte cells, deadline and capture limits. It accepts
 up to 256 argv entries, each up to 1024 bytes, within the 4096-cell pool.
 The public Platform fixtures use a single argument. Inline stdin is limited
-to 1024 bytes. Environment entries, chunked stdin and paged capture remain
+to 4096 bytes with up to 256 additional 4096-byte chunks within the shared
+pool. Nonempty environment entries and producer-side capture paging remain
 unsupported. The owner supports one active child, a maximum of 1024 VM
 steps and no cross-session handles. It does not implement a general
 multi-child scheduler. The existing typed cancel_scope entry remains
@@ -143,3 +144,12 @@ after launch. A confirmed terminal child needs two effects in total.
 See evidence/gen10-journal.json. The archived provider sets Unknown when
 it misses the transient unit before it can establish readiness. Never
 derive success from the launcher code alone or retry an effectful command.
+
+The process_values.page reader consumes at most 256 bytes of an existing
+VM sequence per call. Start at zero and reuse the returned cursor against
+the same snapshot or its verified extension. A cursor at the current end
+returns a valid empty page. A cursor beyond the end fails. The more flag
+only describes the current snapshot. Check provider status and truncation
+separately. Input decoding uses the same validated reader and preserves
+chunk boundaries, order and binary zeroes. The 4096-cell VM pool also
+contains launch records and descriptors, so maximum sizes are conditional.
