@@ -41,7 +41,7 @@ fn main() {
     let argv: Vec<String> = std::env::args().collect();
     let command = argv.get(1).map(String::as_str).unwrap_or("help");
     let code = match command {
-        "run" => cmd_run(&argv[2..]),
+        "run" | "run-bytes" => cmd_run(&argv[2..], command == "run-bytes"),
         "batch" => cmd_batch(&argv[2..]),
         "serve" => cmd_serve(&argv[2..]),
         "describe" => {
@@ -70,7 +70,7 @@ fn main() {
 fn print_help() {
     println!(
         "mncs-vm: canonical MNCS VM runner and live-debug driver\n\nusage:\n  \
-         mncs-vm run --artifact FILE|--compile FILE --callable MODULE::NAME|--function ID\n    \
+         mncs-vm run|run-bytes --artifact FILE|--compile FILE --callable MODULE::NAME|--function ID\n    \
          [--args FILE] [--type-args FILE] [--envelope FILE] [--observe POLICY]\n    \
          [--provider CAP=FILE]... [--output FILE]\n  mncs-vm batch --artifact FILE --calls FILE --output FILE [--workers N] [--envelope FILE] [--provider CAP=FILE]...\n  mncs-vm serve --artifact FILE [--provider CAP=FILE]...\n  mncs-vm describe\n  mncs-vm admit --artifact FILE\n  mncs-vm compile FILE --output FILE\n  mncs-vm debug --stdio\n  mncs-vm debug --serve SOCKET\n  mncs-vm version"
     );
@@ -259,7 +259,18 @@ fn cmd_serve(argv: &[String]) -> i32 {
 // run: one-shot execution
 // ---------------------------------------------------------------------------
 
-fn cmd_run(argv: &[String]) -> i32 {
+fn cmd_run(argv: &[String], bytes: bool) -> i32 {
+    // Bytes mode reserves stdout exclusively for the completed value.
+    let fail = |message: &str| {
+        if !bytes {
+            return run_error(message);
+        }
+        eprintln!(
+            "{}",
+            serde_json::json!({"outcome": Outcome::InvalidRequest { reason: message.to_owned() }})
+        );
+        1
+    };
     let mut artifact_path: Option<PathBuf> = None;
     let mut compile_path: Option<PathBuf> = None;
     let mut callable: Option<String> = None;
@@ -365,7 +376,7 @@ fn cmd_run(argv: &[String]) -> i32 {
     }
     let admitted = match load_admitted(artifact_path.as_deref(), compile_path.as_deref()) {
         Ok(admitted) => admitted,
-        Err(message) => return run_error(&message),
+        Err(message) => return fail(&message),
     };
     let target = match (callable, function) {
         (Some(name), None) => {
@@ -382,25 +393,25 @@ fn cmd_run(argv: &[String]) -> i32 {
     };
     let arguments = match load_json_array(args_path.as_deref()) {
         Ok(arguments) => arguments,
-        Err(message) => return run_error(&message),
+        Err(message) => return fail(&message),
     };
     let type_arguments = match load_json_type_args(type_args_path.as_deref()) {
         Ok(type_arguments) => type_arguments,
-        Err(message) => return run_error(&message),
+        Err(message) => return fail(&message),
     };
     let envelope = match load_envelope(envelope_path.as_deref()) {
         Ok(envelope) => envelope,
-        Err(message) => return run_error(&message),
+        Err(message) => return fail(&message),
     };
     let caps = match load_capabilities_for_artifact(&providers, &admitted) {
         Ok(caps) => caps,
-        Err(message) => return run_error(&message),
+        Err(message) => return fail(&message),
     };
     let mut session = Session::open(&admitted);
-    let document = if let Some(policy_path) = observe_path {
+    let (outcome, record) = if let Some(policy_path) = observe_path {
         let policy = match load_policy(&policy_path) {
             Ok(policy) => policy,
-            Err(message) => return run_error(&message),
+            Err(message) => return fail(&message),
         };
         let config = DebugConfig {
             policy,
@@ -414,14 +425,9 @@ fn cmd_run(argv: &[String]) -> i32 {
             envelope,
         };
         match session.start_debug(&caps, spec, config) {
-            DebugStart::Finished(finished) => {
-                serde_json::json!({
-                    "outcome": finished.outcome,
-                    "record": finished.record,
-                })
-            }
+            DebugStart::Finished(finished) => (finished.outcome, finished.record),
             DebugStart::Stopped(_, stop) => {
-                return run_error(&format!(
+                return fail(&format!(
                     "unexpected stop with no conditions: {}",
                     stop.stop_sequence
                 ));
@@ -434,19 +440,63 @@ fn cmd_run(argv: &[String]) -> i32 {
             type_arguments,
             envelope,
         };
-        let (outcome, record) = session.call(&caps, spec);
-        serde_json::json!({
-            "outcome": outcome,
-            "record": record,
-        })
+        session.call(&caps, spec)
     };
-    let text = serde_json::to_string_pretty(&document).unwrap_or_default();
-    if let Some(path) = output_path {
-        if let Err(error) = std::fs::write(&path, format!("{text}\n")) {
-            return run_error(&format!("cannot write {}: {error}", path.display()));
+    if !bytes || output_path.is_some() {
+        let document = serde_json::json!({"outcome": outcome, "record": record});
+        let text = serde_json::to_string_pretty(&document).expect("execution record");
+        if let Some(path) = output_path {
+            if let Err(error) = std::fs::write(&path, format!("{text}\n")) {
+                return fail(&format!("cannot write {}: {error}", path.display()));
+            }
+        } else {
+            println!("{text}");
         }
-    } else {
-        println!("{text}");
+    }
+    if !bytes {
+        return 0;
+    }
+    if !matches!(outcome, Outcome::Completed) {
+        eprintln!("{}", serde_json::json!({"outcome": outcome}));
+        return 1;
+    }
+    // Empty sequences need the admitted element type too. Validate the
+    // entire value before emitting the first byte. No host formatting.
+    let Some(module) = admitted.ssa_module() else {
+        return fail("no admitted SSA module");
+    };
+    let outputs = module
+        .functions
+        .iter()
+        .find(|function| function.identity.0 == record.callable_function)
+        .map(|function| function.outputs.as_slice());
+    let (Some([output]), [Value::Sequence { elements }]) = (outputs, record.returned.as_slice())
+    else {
+        return fail("run-bytes requires one byte sequence result");
+    };
+    if !matches!(&output.ty, mncs_model::BodyType::Sequence { element, .. }
+        if matches!(element.as_ref(), mncs_model::BodyType::Byte))
+        || !mncs_vm::value::value_matches_ssa_type(module, &output.ty, &record.returned[0])
+    {
+        return fail("run-bytes requires one byte sequence result");
+    }
+    let mut stdout = std::io::stdout().lock();
+    let mut buffer = [0u8; 4096];
+    for chunk in elements.chunks(buffer.len()) {
+        for (dst, value) in buffer.iter_mut().zip(chunk) {
+            let Value::Byte(byte) = value else {
+                unreachable!("validated byte sequence")
+            };
+            *dst = *byte;
+        }
+        if let Err(error) = stdout.write_all(&buffer[..chunk.len()]) {
+            eprintln!("mncs-vm: stdout write failed: {error}");
+            return 1;
+        }
+    }
+    if let Err(error) = stdout.flush() {
+        eprintln!("mncs-vm: stdout flush failed: {error}");
+        return 1;
     }
     0
 }

@@ -1111,3 +1111,70 @@ fn verify_sig(key: [byte; up_to 64], msg: [byte; up_to 128], sig: [byte; up_to 1
     assert!(child.wait().unwrap().success());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn run_bytes_only_publishes_completed_byte_sequences() {
+    let source = r#"mncs 0.19;
+module mncs.vmcorpus.output.v1;
+fn echo(data: [byte; up_to 4]) -> (result: [byte; up_to 4]) { return data; }
+fn empty() -> (result: [u64; up_to 2]) { return []; }
+fn number() -> (result: u64) { return 1; }
+"#;
+    let (_, admitted) = mncs_vm::harness::compile_direct(source, "output.mncs").unwrap();
+    let dir = std::env::temp_dir().join(format!("mncs-vm-return-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let artifact = dir.join("frozen.json");
+    std::fs::write(&artifact, serde_json::to_vec(&admitted.artifact).unwrap()).unwrap();
+    let args = dir.join("args.json");
+    let receipt = dir.join("receipt.json");
+    let call = |name: &str| {
+        let mut cmd = Command::new(bin());
+        cmd.arg("run-bytes")
+            .arg("--artifact")
+            .arg(&artifact)
+            .arg("--callable")
+            .arg(format!("mncs.vmcorpus.output.v1::{name}"));
+        cmd
+    };
+    for data in [vec![], vec![0u8, 10, 128, 255], vec![1; 5]] {
+        let values: Vec<_> = data
+            .iter()
+            .map(|b| serde_json::json!({"byte":{"value":b}}))
+            .collect();
+        std::fs::write(
+            &args,
+            serde_json::to_vec(&serde_json::json!([{"sequence":{"values":values}}])).unwrap(),
+        )
+        .unwrap();
+        let out = call("echo")
+            .arg("--args")
+            .arg(&args)
+            .arg("--output")
+            .arg(&receipt)
+            .output()
+            .unwrap();
+        let doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
+        if data.len() <= 4 {
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(out.stdout, data);
+            assert_eq!(doc["outcome"]["kind"], "completed");
+        } else {
+            assert!(!out.status.success() && out.stdout.is_empty());
+            assert_eq!(doc["outcome"]["kind"], "invalid_request");
+            assert_eq!(doc["record"]["usage"]["steps"], 0);
+        }
+    }
+    for name in ["number", "empty", "absent"] {
+        let out = call(name).output().unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty(), "{name}");
+    }
+    std::fs::write(&artifact, b"{}").unwrap();
+    let out = call("echo").output().unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}

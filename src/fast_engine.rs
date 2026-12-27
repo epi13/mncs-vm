@@ -2180,7 +2180,9 @@ pub(crate) fn run_fast(
         };
     };
 
-    if let Err(outcome) = env.enter_call(&mut usage) {
+    if let Err(outcome) = crate::value::validate_entry(module, entry_fn_index, &arguments)
+        .and_then(|()| env.enter_call(&mut usage))
+    {
         return EngineResult {
             outcome,
             returned: completed,

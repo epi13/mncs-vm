@@ -463,6 +463,10 @@ impl<'a> Engine<'a> {
             },
             stack: Vec::new(),
         };
+        if let Err(outcome) = crate::value::validate_entry(self.module, function_index, &arguments)
+        {
+            return (parts, Err(outcome));
+        }
         if let Err(outcome) = parts.state.usage.enter_call(&self.envelope) {
             return (parts, Err(outcome));
         }

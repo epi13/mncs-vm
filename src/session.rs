@@ -344,9 +344,42 @@ mod request_policy_tests {
 
 /// A resolved call: the frozen function identity to execute plus the
 /// display name recorded in evidence.
+#[derive(Default)]
 struct ResolvedCall {
     function: String,
     name: String,
+}
+
+/// Refuse values that would lose information in the runtime representation.
+/// In particular the legacy infallible marshaller clamps bytes and drops the
+/// wire float width. Check nested values before constructing any VM arguments.
+fn representable(value: &mncs_model::ExecutionValue) -> bool {
+    use mncs_model::ExecutionValue as W;
+    match value {
+        W::Byte { value } => u8::try_from(*value).is_ok(),
+        W::Float { ty, .. } => ty.is_supported(),
+        W::Record { fields, .. }
+        | W::Finite {
+            payload: fields, ..
+        } => fields.iter().all(|(_, item)| representable(item)),
+        W::Sequence { values } | W::Vector { values } => values.iter().all(representable),
+        W::Integer { .. } | W::Boolean { .. } | W::Mask { .. } => true,
+    }
+}
+
+fn bind_request(
+    admitted: &Admitted,
+    spec: &CallSpec,
+) -> Result<(ResolvedCall, Vec<Value>), (Option<ResolvedCall>, String)> {
+    let resolved = resolve_call(admitted, &spec.target, &spec.type_arguments)
+        .map_err(|reason| (None, reason))?;
+    if let Some(index) = spec.arguments.iter().position(|arg| !representable(arg)) {
+        return Err((
+            Some(resolved),
+            format!("argument {index} cannot be represented without loss"),
+        ));
+    }
+    Ok((resolved, spec.arguments.iter().map(from_wire).collect()))
 }
 
 /// Bind the native policy's selection to one frozen artifact row. Language
@@ -549,15 +582,15 @@ impl<'a> Session<'a> {
         use crate::debug::{DebugStart, FinishRecord, LiveExecution};
         let resolved_envelope = self.resolve_resource_envelope(&spec.envelope);
         let envelope = resolved_envelope.envelope().clone();
-        let resolved = resolve_call(self.admitted, &spec.target, &spec.type_arguments);
-        let invalid = |session: &Self, reason: String| {
+        let resolved = bind_request(self.admitted, &spec);
+        let invalid = |session: &Self, binding: ResolvedCall, reason: String| {
             let outcome = Outcome::InvalidRequest { reason };
             let stream = crate::debug::empty_stream();
             let mut record = session.record(
                 caps,
                 &envelope.limits,
-                String::new(),
-                String::new(),
+                binding.function,
+                binding.name,
                 Vec::new(),
                 outcome.clone(),
                 Vec::new(),
@@ -571,19 +604,28 @@ impl<'a> Session<'a> {
                 stream,
             }))
         };
-        let resolved = match resolved {
+        let (resolved, arguments) = match resolved {
             Ok(resolved) => resolved,
-            Err(reason) => return invalid(self, reason),
+            Err((binding, reason)) => return invalid(self, binding.unwrap_or_default(), reason),
         };
         let callable_function = resolved.function;
         let callable_name = resolved.name;
-        let arguments: Vec<Value> = spec.arguments.iter().map(from_wire).collect();
         let engine = match Engine::new(self.admitted, envelope.clone(), caps) {
             Some(engine) => engine,
-            None => return invalid(self, "admitted artifact has no executable code".to_owned()),
+            None => {
+                return invalid(
+                    self,
+                    ResolvedCall::default(),
+                    "admitted artifact has no executable code".to_owned(),
+                )
+            }
         };
         let Some(function_index) = engine_function_index(&engine, &callable_function) else {
-            return invalid(self, "callable function not in code section".to_owned());
+            return invalid(
+                self,
+                ResolvedCall::default(),
+                "callable function not in code section".to_owned(),
+            );
         };
         let execution_id = crate::debug::execution_identity(
             self.admitted.artifact_id(),
@@ -626,16 +668,17 @@ impl<'a> Session<'a> {
     pub fn call(&mut self, caps: &CapabilityEnv, spec: CallSpec) -> (Outcome, ExecutionRecord) {
         let resolved_envelope = self.resolve_resource_envelope(&spec.envelope);
         let envelope = resolved_envelope.envelope().clone();
-        let resolved = resolve_call(self.admitted, &spec.target, &spec.type_arguments);
-        let resolved = match resolved {
+        let resolved = bind_request(self.admitted, &spec);
+        let (resolved, arguments) = match resolved {
             Ok(resolved) => resolved,
-            Err(reason) => {
+            Err((binding, reason)) => {
+                let binding = binding.unwrap_or_default();
                 let outcome = Outcome::InvalidRequest { reason };
                 let record = self.record(
                     caps,
                     &envelope.limits,
-                    String::new(),
-                    String::new(),
+                    binding.function,
+                    binding.name,
                     Vec::new(),
                     outcome.clone(),
                     Vec::new(),
@@ -647,7 +690,6 @@ impl<'a> Session<'a> {
         };
         let callable_function = resolved.function;
         let callable_name = resolved.name;
-        let arguments: Vec<Value> = spec.arguments.iter().map(from_wire).collect();
         let engine = match Engine::new(self.admitted, envelope.clone(), caps) {
             Some(engine) => engine,
             None => {

@@ -364,3 +364,32 @@ The low-level explicit `CallSpec` API remains available to embedded callers.
 See [SSA-ENCODING.md](SSA-ENCODING.md) for the single shared encoding and
 measurement workflow. VM development compilation requires the sibling
 compiler emitter source; frozen artifact execution requires no live compiler.
+
+## External arguments and byte results
+
+The fast engine and the reference/debug engine validate external arguments
+against the resolved SSA signature before charging a frame. An invalid
+argument yields InvalidRequest with zero VM steps, zero call depth, no
+returns and no effects. These counters exclude decoding and validation.
+Exact and bounded sequences, element types, nominal payloads, lane counts
+and integer types are checked recursively. Binary64 non-finite arguments
+retain Language's runtime trap behavior. Provider outputs must be finite.
+Sessions reject byte values outside 0 through 255 and unsupported float
+widths before conversion. Such inputs have no lossless VM representation.
+Their record retains the resolved callable with an empty arguments list.
+
+The optional run-bytes command takes the same inputs as run. It writes a
+single completed byte sequence verbatim to stdout, including an empty
+sequence when declared with byte elements. It checks both the admitted
+output type and the entire returned value. All other return shapes fail.
+With --output FILE, the normal execution document is saved first.
+Without --output, successful projection skips JSON record formatting.
+An abnormal execution reports its structured outcome on stderr and exits
+nonzero. Diagnostics never form part of the byte stream. A transport failure
+may cause a partial write. Consumers should publish only after a successful
+exit and use a private staging file when publishing atomically.
+
+The existing run, batch and serve command formats are unchanged. The byte
+projection grants no provider capabilities and does not translate the
+program's contents into a process status. It is intended for bounded binary
+and text consumers such as the MNCS-Alpine memory reporter.

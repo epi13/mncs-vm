@@ -1162,6 +1162,52 @@ pub fn value_matches_ssa_type(
     ty: &mncs_model::BodyType,
     value: &Value,
 ) -> bool {
+    matches_ssa_type(module, ty, value, Boundary::Provider)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Boundary {
+    Argument,
+    Provider,
+}
+
+/// External calls are checked before either engine charges a frame or runs
+/// a transition. Internal transfers already have admitted SSA operand types.
+pub(crate) fn validate_entry(
+    module: &mncs_model::SsaModule,
+    index: usize,
+    arguments: &[Value],
+) -> Result<(), crate::outcome::Outcome> {
+    use crate::outcome::Outcome;
+    let inputs = &module.functions[index].inputs;
+    if arguments.len() != inputs.len() {
+        return Err(Outcome::InvalidRequest {
+            reason: format!(
+                "arity mismatch: {} argument(s) for {} input(s)",
+                arguments.len(),
+                inputs.len()
+            ),
+        });
+    }
+    for (i, (input, value)) in inputs.iter().zip(arguments).enumerate() {
+        if !matches_ssa_type(module, &input.ty, value, Boundary::Argument) {
+            return Err(Outcome::InvalidRequest {
+                reason: format!(
+                    "argument {i} does not match input type {}",
+                    input.ty.semantic_name()
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn matches_ssa_type(
+    module: &mncs_model::SsaModule,
+    ty: &mncs_model::BodyType,
+    value: &Value,
+    boundary: Boundary,
+) -> bool {
     use mncs_model::{BodyType, SequenceBound};
     match ty {
         BodyType::Bool => matches!(value, Value::Boolean(_)),
@@ -1169,7 +1215,9 @@ pub fn value_matches_ssa_type(
         BodyType::Byte => matches!(value, Value::Byte(_)),
         BodyType::Float(float_ty) => {
             float_ty.is_supported()
-                && matches!(value, Value::FloatBits(bits) if f64::from_bits(*bits).is_finite())
+                // Language traps non-finite arguments at runtime. Provider
+                // results must already be finite before entering a frame.
+                && matches!(value, Value::FloatBits(bits) if boundary == Boundary::Argument || f64::from_bits(*bits).is_finite())
         }
         BodyType::Integer(int) => {
             let Value::Integer {
@@ -1195,7 +1243,7 @@ pub fn value_matches_ssa_type(
             len_ok
                 && elements
                     .iter()
-                    .all(|item| value_matches_ssa_type(module, element, item))
+                    .all(|item| matches_ssa_type(module, element, item, boundary))
         }
         BodyType::Vector { element, lanes } => {
             let Value::Vector { elements } = value else {
@@ -1204,7 +1252,7 @@ pub fn value_matches_ssa_type(
             elements.len() == *lanes as usize
                 && elements
                     .iter()
-                    .all(|item| value_matches_ssa_type(module, element, item))
+                    .all(|item| matches_ssa_type(module, element, item, boundary))
         }
         BodyType::Mask { lanes } => {
             matches!(value, Value::Mask { lanes: actual } if actual.len() == *lanes as usize)
@@ -1229,9 +1277,9 @@ pub fn value_matches_ssa_type(
                 return false;
             }
             schema.fields.iter().all(|(field_name, field_ty)| {
-                storage
-                    .field(field_name)
-                    .is_some_and(|field_val| value_matches_ssa_type(module, field_ty, field_val))
+                storage.field(field_name).is_some_and(|field_val| {
+                    matches_ssa_type(module, field_ty, field_val, boundary)
+                })
             })
         }
         BodyType::Finite { identity, .. } => {
@@ -1260,9 +1308,9 @@ pub fn value_matches_ssa_type(
                 return false;
             }
             variant.payload.iter().all(|(field_name, field_ty)| {
-                storage
-                    .field(field_name)
-                    .is_some_and(|field_val| value_matches_ssa_type(module, field_ty, field_val))
+                storage.field(field_name).is_some_and(|field_val| {
+                    matches_ssa_type(module, field_ty, field_val, boundary)
+                })
             })
         }
         BodyType::Named(_) | BodyType::GenericParam { .. } => false,

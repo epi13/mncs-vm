@@ -584,3 +584,110 @@ fn equal(a: [byte; up_to 4096], b: [byte; up_to 4096]) -> (result: bool) { retur
         );
     }
 }
+
+#[test]
+fn reject_invalid_entry_arguments_before_execution() {
+    use mncs_model::ExecutionValue as W;
+    let source = r#"mncs 0.19;
+module mncs.vmcorpus.views.v1;
+fn length(data: [byte; up_to 4096]) -> (result: u64) { return data.len; }
+fn fixed(data: [byte; 2]) -> (result: byte) { return data[0]; }
+fn number(n: u64) -> (result: u64) { return n; }
+"#;
+    let (program, admitted) =
+        mncs_vm::harness::compile_direct(source, "entry_bounds.mncs").unwrap();
+    let caps = CapabilityEnv::empty();
+    let mut session = Session::open(&admitted);
+    let element = |x| W::Sequence {
+        values: vec![x].into(),
+    };
+    for (name, arg) in [
+        ("length", byte_seq(&[0; 4097])),
+        ("fixed", byte_seq(&[1])),
+        ("fixed", byte_seq(&[1, 2, 3])),
+        ("length", element(W::Boolean { value: false })),
+        ("length", element(W::Byte { value: -1 })),
+        ("length", element(W::Byte { value: 256 })),
+        (
+            "number",
+            W::Integer {
+                value: 1,
+                ty: mncs_model::IntegerType {
+                    bits: 32,
+                    signed: false,
+                },
+            },
+        ),
+        (
+            "number",
+            W::Integer {
+                value: 1,
+                ty: mncs_model::IntegerType {
+                    bits: 64,
+                    signed: true,
+                },
+            },
+        ),
+        (
+            "number",
+            W::Integer {
+                value: -1,
+                ty: mncs_model::IntegerType {
+                    bits: 64,
+                    signed: false,
+                },
+            },
+        ),
+    ] {
+        let spec = || CallSpec {
+            target: CallTarget::ByName {
+                module: MODULE.into(),
+                name: name.into(),
+            },
+            arguments: vec![arg.clone()],
+            type_arguments: vec![],
+            envelope: envelope(),
+        };
+        let (outcome, record) = session.call(&caps, spec());
+        assert!(
+            matches!(outcome, Outcome::InvalidRequest { .. }),
+            "{name}: {outcome:?}"
+        );
+        assert_eq!(record.usage.steps, 0);
+        assert_eq!(record.usage.max_call_depth, 0);
+        assert!(record.returned.is_empty() && record.effects.is_empty());
+        assert!(!record.callable_function.is_empty());
+        let DebugStart::Finished(finish) = session.start_debug(
+            &caps,
+            spec(),
+            DebugConfig {
+                policy: Default::default(),
+                stops: vec![],
+                stop_on_abnormal_terminal: true,
+            },
+        ) else {
+            panic!("invalid input must never reach a debug stop")
+        };
+        assert_eq!(finish.outcome, outcome);
+        assert_eq!(finish.record.callable_function, record.callable_function);
+        assert_eq!(finish.record.usage, record.usage);
+        assert!(finish.record.returned.is_empty() && finish.record.effects.is_empty());
+        compare(&program, &admitted, name, vec![arg]);
+    }
+    for size in [0, 4096] {
+        let (outcome, returned) = session.call(
+            &caps,
+            CallSpec {
+                target: CallTarget::ByName {
+                    module: MODULE.into(),
+                    name: "length".into(),
+                },
+                arguments: vec![byte_seq(&vec![255; size])],
+                type_arguments: vec![],
+                envelope: envelope(),
+            },
+        );
+        assert_eq!(outcome, Outcome::Completed);
+        assert_eq!(to_wire(&returned.returned[0]), u64_arg(size as u64));
+    }
+}
