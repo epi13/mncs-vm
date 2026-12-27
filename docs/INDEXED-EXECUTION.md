@@ -257,3 +257,24 @@ A missing barrier fails with error 10 and a changed prefix with 11.
 The live fixture uses this variant. The default run(req) stays compatible
 with the original adapter. The adapter pauses once, at its first nonempty
 read or EOF. Output beyond that prefix is collected after release.
+
+### Standard process_run with a live stream provider
+
+mncs.vm.stream_host.v1.run uses the process host's normal sealed image
+admission, opcode 31 authorization, frame validation, argument decoder
+and result packing. It admits one process_run (slot 32) per workspace.
+The operator pins the binding path and private cwd. The outer process and
+filesystem grants belong to the provider. The guest receives no filesystem
+authority and is charged one process effect. The provider separately records
+its bounded transport operations. Slots 33 through 36 remain on process_host.
+
+Use the binary entry in tests/live/children.mncs (payload
+edde441e1d36f87750856156fd38e7fe6b8d2be6576aac0bf995308ece94efda)
+with tests/live/bound.mncs and the compiler's MNCS_LIVE producer binding.
+Grant the binding and a fresh 0700 workspace. The result is
+[0,1,17,1,1024,1024,1,1] for successful VM execution, one effect,
+target code 17, code present, two bounded lengths and both truncation flags.
+Deny slot 32 and expect [3,1] without any external effects.
+The 4096-byte provider prefixes remain outside the standard 1024-byte
+ProcessResult views. Signal termination has no target exit code.
+An incomplete adapter receipt is a provider failure.

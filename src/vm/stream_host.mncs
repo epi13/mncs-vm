@@ -1,0 +1,80 @@
+mncs 0.19;
+module mncs.vm.stream_host.v1;
+use mncs.vm.process_host.v1 as host;
+use mncs.vm.process_stream.v1 as stream;
+use mncs.vm.process_values.v1 as values;
+use mncs.vm.types.v1 as types;
+use mncs.vm.bytecode.v1 as bc;
+use mncs.vm.engine.v1 as engine;
+use mncs.vm.authority.v1 as cap;
+use mncs.vm.loader.v1 as loader;
+use mncs.std.process.v1 as proc;
+
+// The private provider workspace is owned by one process_run. Only the
+// standard ABI prefix enters the guest. Never retry a failed invocation.
+fn dispatch(p: bc.VmProgram, o: host.Owner, inst: bc.InstrDef, binding: host.Binding,
+            program: [byte; up_to 1024], cwd: [byte; up_to 1024]) -> (result: host.Owner)
+    capability process_capability
+    capability fs_root
+    effect process_run authorized_by process_capability
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let paid: host.Owner = host.authorize(p,o,inst,binding);
+    if paid.vm.halted { return paid; }
+    if inst.aux2 != 32 || o.vm.effects.count != 0 { return host.refuse(paid,inst,false); }
+    let launch: values.Launch = values.decode(o.vm.pool,host.argument(p,o.vm,inst));
+    let req: proc.ProcessRequest = launch.request;
+    if !launch.valid || req.program != program || req.current_dir != cwd { return host.refuse(paid,inst,true); }
+    let r: stream.Capture = stream.transact(proc.ProcessRequest { ..req, stdout_limit: 4, stderr_limit: 0 },true);
+    if r.error != 0 { return host.refuse(paid,inst,true); }
+    let a: u64 = select(r.stdout.len > req.stdout_limit,req.stdout_limit,r.stdout.len);
+    let b: u64 = select(r.stderr.len > req.stderr_limit,req.stderr_limit,r.stderr.len);
+    let result_value: proc.ProcessResult = proc.ProcessResult {
+        exit_code: select(r.signalled,0,r.code as i64), has_exit_code: !r.signalled,
+        success: !r.signalled && r.code == 0, timed_out: false,
+        stdout: r.stdout[0..a], stderr: r.stderr[0..b],
+        stdout_truncated: r.stdout_truncated || r.stdout.len > a,
+        stderr_truncated: r.stderr_truncated || r.stderr.len > b, duration_ms: r.duration_ms };
+    return host.commit(paid,inst,values.completed(o.vm.pool,result_value));
+}
+
+fn run(image: [byte; up_to 4096], binding: host.Binding, caps: cap.CapabilityEnv,
+       program: [byte; up_to 1024], arg: [byte; up_to 1024], cwd: [byte; up_to 1024],
+       deadline: u64, limits: types.ResourceEnvelope) -> (result: engine.VmState)
+    capability process_capability
+    capability fs_root
+    effect process_run authorized_by process_capability
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let dec: loader.DecodeResult = loader.decode_bytecode(image);
+    let p: bc.VmProgram = dec.program;
+    let init: engine.VmState = host.initialize(dec,binding,caps,program,arg,cwd,deadline,limits);
+    iterate i up_to 1024 carrying o: host.Owner = host.own(init) {
+        if o.vm.halted || o.vm.frame_depth == 0 { return o.vm; }
+        next o = advance(p,o,binding,program,cwd);
+    }
+    if o.vm.halted { return o.vm; }
+    return engine.halt_with(o.vm,types.outcome_budget_exhausted(0));
+}
+
+fn advance(p: bc.VmProgram, o: host.Owner, binding: host.Binding, program: [byte; up_to 1024], cwd: [byte; up_to 1024]) -> (result: host.Owner)
+    capability process_capability
+    capability fs_root
+    effect process_run authorized_by process_capability
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let f: engine.VmFrame = o.vm.frames[o.vm.frame_depth-1];
+    let block: bc.BlockDef = p.blocks[f.block_index];
+    if f.ip < block.instr_count {
+        let inst: bc.InstrDef = p.instrs[block.instr_start+f.ip];
+        if inst.opcode == 31 { return dispatch(p,o,inst,binding,program,cwd); }
+        if inst.opcode == 32 { return host.halt(o,types.outcome_unsupported(32)); }
+    }
+    return host.Owner { ..o, vm: engine.step_once(p,o.vm) };
+}

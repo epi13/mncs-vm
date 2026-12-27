@@ -150,9 +150,7 @@ fn consumes_reserve(p: bc.VmProgram, o: Owner, inst: bc.InstrDef) -> (result: bo
     return inst.aux2 == 36 || (!c.cancelled && !c.terminal);
 }
 
-fn dispatch(p: bc.VmProgram, o: Owner, inst: bc.InstrDef, b: Binding) -> (result: Owner)
-    capability process_capability
-    effect process_run authorized_by process_capability
+fn authorize(p: bc.VmProgram, o: Owner, inst: bc.InstrDef, b: Binding) -> (result: Owner)
 {
     let st: engine.VmState = o.vm;
     let m: types.MeterResult = types.charge_step(st.usage,st.envelope);
@@ -173,7 +171,21 @@ fn dispatch(p: bc.VmProgram, o: Owner, inst: bc.InstrDef, b: Binding) -> (result
     let index: u64 = p.arg_slots[inst.arg_start];
     if index >= slots { return refuse(paid,inst,true); }
     if !frame.slot_live[index] { return refuse(paid,inst,true); }
-    return invoke(paid,inst,frame.slots[index],b);
+    return paid;
+}
+
+fn argument(p: bc.VmProgram, st: engine.VmState, inst: bc.InstrDef) -> (result: types.VmValue) {
+    return st.frames[st.frame_depth-1].slots[p.arg_slots[inst.arg_start]];
+}
+
+fn dispatch(p: bc.VmProgram, o: Owner, inst: bc.InstrDef, b: Binding) -> (result: Owner)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let paid: Owner = authorize(p,o,inst,b);
+    if paid.vm.halted { return paid; }
+    return invoke(paid,inst,argument(p,paid.vm,inst),b);
+
 }
 
 fn advance(p: bc.VmProgram, o: Owner, b: Binding) -> (result: Owner)
@@ -228,14 +240,11 @@ fn close_child(handle: proc.ProcessHandle, st: engine.VmState) -> (result: engin
     return done;
 }
 
-fn run(image: [byte; up_to 4096], binding: Binding, caps: cap.CapabilityEnv,
+fn initialize(dec: loader.DecodeResult, binding: Binding, caps: cap.CapabilityEnv,
        program: [byte; up_to 1024], arg: [byte; up_to 1024], cwd: [byte; up_to 1024],
        deadline: u64, limits: types.ResourceEnvelope) -> (result: engine.VmState)
-    capability process_capability
-    effect process_run authorized_by process_capability
 {
     let invalid: engine.VmState = engine.init_state(bc.program_init(),0,[],limits,caps,cap.provider_table_empty());
-    let dec: loader.DecodeResult = loader.decode_bytecode(image);
     let p: bc.VmProgram = dec.program;
     if !dec.ok || p.artifact_digest != binding.digest || caps.granted_count > 16 || p.callable_count != 1
         || p.callables[0].fn_id_hash != 42 || p.callables[0].is_generic { return invalid; }
@@ -246,8 +255,22 @@ fn run(image: [byte; up_to 4096], binding: Binding, caps: cap.CapabilityEnv,
     let env: types.ResourceEnvelope = session.tighten_envelope(p.envelope,limits);
     let init: engine.VmState = engine.init_state(p,p.callables[0].fn_index,
         [a.value,b.value,c.value,types.int_value(64,false,deadline)],env,caps,cap.provider_table_empty());
-    let empty: Child = vacant();
-    let start: Owner = Owner { vm: engine.VmState { ..init, pool: c.pool }, children: [empty;4], generation: 0 };
+    return engine.VmState { ..init, pool: c.pool };
+}
+
+fn own(init: engine.VmState) -> (result: Owner) {
+    return Owner { vm: init, children: [vacant();4], generation: 0 };
+}
+
+fn run(image: [byte; up_to 4096], binding: Binding, caps: cap.CapabilityEnv,
+       program: [byte; up_to 1024], arg: [byte; up_to 1024], cwd: [byte; up_to 1024],
+       deadline: u64, limits: types.ResourceEnvelope) -> (result: engine.VmState)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let dec: loader.DecodeResult = loader.decode_bytecode(image);
+    let p: bc.VmProgram = dec.program;
+    let start: Owner = own(initialize(dec,binding,caps,program,arg,cwd,deadline,limits));
     iterate i up_to 1024 carrying o: Owner = start {
         if o.vm.halted || o.vm.frame_depth == 0 { return cleanup(o); }
         next o = advance(p,o,binding);
