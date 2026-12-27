@@ -226,7 +226,8 @@ fn verify_dag(dag: DagGraph) -> (result: DagVerifyResult) {
     if dag.node_count == 0 || dag.node_count > 128 || dag.root != dag.node_count -% 1 {
         return DagVerifyResult { ok: false, status: 1, expanded_count: 0, max_depth: 0 };
     }
-    let init_ref: [bool; 128] = replace([false; 128], dag.root, true);
+    let empty_refs: [bool; 128] = [false; 128];
+    let init_ref: [bool; 128] = replace(empty_refs, dag.root, true);
     let init_st: NodeEvalState = NodeEvalState {
         ok: true, status: 0, sizes: [0; 128], depths: [0; 128], referenced: init_ref
     };
