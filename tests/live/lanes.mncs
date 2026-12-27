@@ -31,8 +31,8 @@ fn pair(
 {
     let req: proc.ProcessRequest = proc.ProcessRequest {
         program: program,
-        argv: [],
-        argv_count: 0,
+        argv: [arg0,[48],[97,32,98],[36,42],[]],
+        argv_count: 5,
         current_dir: cwd,
         environment: [],
         environment_count: 0,

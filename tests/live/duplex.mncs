@@ -21,3 +21,26 @@ fn exercise(program: [byte; up_to 1024], cwd: [byte; up_to 1024],
         stdout_limit: 4, stderr_limit: 1024, deadline_ms: 30000 };
     return pair.run(req,proc.ProcessRequest { ..req, stdin: b },cancel);
 }
+
+fn argument_bounds() -> (result: bool) {
+    let item: [byte; up_to 1024] = [65];
+    let full: [[byte; up_to 1024];256] = [item;256];
+    let req: proc.ProcessRequest = proc.ProcessRequest {
+        program: [47], argv: full[0..255], argv_count: 255, current_dir: [47],
+        environment: [], environment_count: 0,
+        resources: proc.ProcessResourceEnvelope { memory_high_bytes: 0, memory_max_bytes: 0,
+            swap_max_bytes: 0, has_swap_max: false, process_max: 0 },
+        stdin: [], stdin_chunks: [], stdin_chunk_count: 0,
+        stdout_limit: 4, stderr_limit: 1024, deadline_ms: 30000 };
+    let tagged: proc.ProcessRequest = pair.tagged(req,49);
+    let dollars: [byte;1024] = [36;1024];
+    let edge: pair.Encoded = pair.encode_arg(dollars[0..512]);
+    let excess: pair.Encoded = pair.encode_arg(dollars[0..513]);
+    let literal: pair.Encoded = pair.encode_arg([37,68,36,37]);
+    let nul: pair.Encoded = pair.encode_arg([0]);
+    return edge.size == 1024 && excess.size > 1024 && nul.size > 1024
+        && literal.data[0..literal.size] == [37,37,68,37,68,37,37]
+        && pair.fits(req) && tagged.argv_count == 256 && tagged.argv.len == 256
+        && tagged.argv[0] == [49] && tagged.argv[255] == [65]
+        && !pair.fits(tagged) && !pair.fits(proc.ProcessRequest { ..req, argv_count: 254 });
+}

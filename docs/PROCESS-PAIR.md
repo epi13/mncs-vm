@@ -22,7 +22,7 @@ The compiler process_runtime checks exercise the live Linux protocol.
 
 Use mncs.vm.stream_pair.v1.run(first, second, cancel_after_prompt) with
 two standard requests directed at one MNCS_PAIR live adapter, a fresh
-private cwd equal to fs_root, no caller arguments and finite deadlines.
+private cwd equal to fs_root, bounded arguments and finite deadlines.
 The caller grants process_capability and fs_root with process_run,
 fs_list, fs_read and fs_write. Both targets must be trusted to respect
 the shared private workspace. This is not isolation between adversaries.
@@ -51,7 +51,7 @@ arguments as run. Bind a verified image to a fixed MNCS_PAIR adapter
 and an empty private working directory. The binding must grant start,
 cancel and reap. Observe requires its own permission. The ordinary run
 entry retains single-target behavior. The paired profile supports one
-batch per workspace and requires empty guest argv. Each guest supplies
+batch per workspace with up to 255 guest arguments per child. Each guest supplies
 its own stdin, capture limits and deadline. The provider supplies the
 lane number and releases both children after the second admitted start.
 A synchronous run, a third start or a reap before rendezvous is refused.
@@ -69,3 +69,11 @@ for the bounded transport loop and cleanup.
 For the direct stream_pair API, error 11 means an adapter exited before
 acknowledged EOF. A lane with a legitimate nonzero target exit still
 requires a successful adapter receipt.
+
+The adapter must be built with MNCS_PAIR_ARGS to accept nonempty argv.
+Reserve one slot for the lane. The provider encodes literal dollars as
+%D and percent signs as %% before systemd-run can expand them. The
+adapter removes the lane and decodes once before execv. Empty arguments
+remain separate. NUL, inconsistent counts and arguments over 1024 bytes
+after encoding fail admission. Use the matching adapter only with trusted
+targets and arguments. Fixed MNCS_WORKER_APP profiles reject extra argv.

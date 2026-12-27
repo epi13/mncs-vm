@@ -30,7 +30,7 @@ fn dispatch(p: bc.VmProgram, o: host.Owner, inst: bc.InstrDef, binding: host.Bin
     if inst.aux2 != 33 || o.generation >= 2 { return host.refuse(paid,inst,true); }
     let launch: values.Launch = values.decode(o.vm.pool,arg);
     let req: proc.ProcessRequest = launch.request;
-    if !launch.valid || req.program != program || req.current_dir != cwd || req.argv_count != 0 {
+    if !launch.valid || req.program != program || req.current_dir != cwd || !pair.fits(req) {
         return host.refuse(paid,inst,true);
     }
     if o.generation == 0 {
@@ -44,7 +44,7 @@ fn dispatch(p: bc.VmProgram, o: host.Owner, inst: bc.InstrDef, binding: host.Bin
     }
     let tag: byte = (48 + o.generation) as byte;
     let started: host.Owner = host.begin(paid,inst,binding,
-        proc.ProcessRequest { ..req, argv: [[tag]], argv_count: 1 },true);
+        pair.tagged(req,tag),true);
     if started.vm.halted || started.generation == 1 { return started; }
     let go: [byte; up_to 64] = [103,111];
     let signal: [byte; up_to 64] = [1];

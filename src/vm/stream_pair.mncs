@@ -95,6 +95,49 @@ fn stop(a: proc.ProcessHandle, b: proc.ProcessHandle, state: Pair, code: u64) ->
     return Pair { ..state, error: code, cleaned: life.settled(x) && life.settled(y) };
 }
 
+// Protect literal dollars from systemd-run expansion before env -i.
+// Encode only $ and %, keeping UTF-8 and empty arguments intact.
+record Encoded { data: [byte;1024], size: u64 }
+fn encode_arg(arg: [byte; up_to 1024]) -> (result: Encoded) {
+    iterate i up_to 1024 carrying x: Encoded = Encoded { data: [0;1024], size: 0 } {
+        if i >= arg.len { return x; }
+        let b: byte = arg[i];
+        let escape: bool = b == 36 || b == 37;
+        let n: u64 = x.size + select(escape,2,1);
+        if b == 0 || n > 1024 { return Encoded { ..x, size: 1025 }; }
+        let prefix: [byte;1024] = replace(x.data,x.size,37);
+        let code: byte = select(b == 36,68,b);
+        next x = Encoded { data: replace(prefix,n-1,code), size: n };
+    }
+    return x;
+}
+
+// The provider inserts one private argument ahead of the target vector.
+// Validate before workspace setup or admission. Never truncate a full vector.
+fn fits(req: proc.ProcessRequest) -> (result: bool) {
+    if req.argv_count != req.argv.len || req.argv_count >= 256 { return false; }
+    iterate i up_to 255 carrying valid: bool = true {
+        if i >= req.argv_count || !valid { return valid; }
+        let x: Encoded = encode_arg(req.argv[i]);
+        next valid = x.size <= 1024;
+    }
+    return valid;
+}
+
+fn tagged(req: proc.ProcessRequest, tag: byte) -> (result: proc.ProcessRequest) {
+    let empty: [byte; up_to 1024] = [];
+    let lane: [byte; up_to 1024] = [tag];
+    let blank: [[byte; up_to 1024];256] = [empty;256];
+    iterate i up_to 255 carrying args: [[byte; up_to 1024];256] = replace(blank,0,lane) {
+        if i >= req.argv_count {
+            return proc.ProcessRequest { ..req, argv: args[0..i+1], argv_count: i+1 };
+        }
+        let x: Encoded = encode_arg(req.argv[i]);
+        next args = replace(args,i+1,x.data[0..x.size]);
+    }
+    return proc.ProcessRequest { ..req, argv: args[0..256], argv_count: 256 };
+}
+
 fn run(first: proc.ProcessRequest, second: proc.ProcessRequest, cancel_after_prompt: bool)
     -> (result: Pair)
     capability process_capability
@@ -105,15 +148,15 @@ fn run(first: proc.ProcessRequest, second: proc.ProcessRequest, cancel_after_pro
     effect fs_write authorized_by fs_root
 {
     if fs_list_count() != 0 || first.current_dir != second.current_dir || first.program != second.program
-        || first.argv_count != 0 || second.argv_count != 0 || first.stdout_limit < 4 || second.stdout_limit < 4 {
+        || !fits(first) || !fits(second) || first.stdout_limit < 4 || second.stdout_limit < 4 {
         return empty(1,true);
     }
     let count: u64 = prepare(48);
     let total: u64 = prepare(49);
     if count != 4 || total != 8 { return empty(1,true); }
-    let a: proc.ProcessStartResult = proc.start(proc.ProcessRequest { ..first, argv: [[48]], argv_count: 1 });
+    let a: proc.ProcessStartResult = proc.start(tagged(first,48));
     if !a.has_handle { return empty(2,true); }
-    let b: proc.ProcessStartResult = proc.start(proc.ProcessRequest { ..second, argv: [[49]], argv_count: 1 });
+    let b: proc.ProcessStartResult = proc.start(tagged(second,49));
     if !b.has_handle {
         let _abort: proc.ProcessObservation = proc.cancel(a.handle);
         let done: proc.ProcessObservation = proc.reap(a.handle);
