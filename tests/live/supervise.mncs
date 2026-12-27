@@ -7,7 +7,7 @@ use mncs.vm.engine.v1 as engine;
 use mncs.vm.authority.v1 as cap;
 
 // 0 normal pair, 1 deny observe, 2 underfund second start,
-// 3 reserve all remaining credits for teardown, 4 binary stdin.
+// 3 reserve all remaining credits for teardown, 4 binary stdin, 5 four full reservations.
 fn exercise(image: [byte; up_to 4096], pin: [byte;32], mode: u64) -> (result: [u64; up_to 5])
     capability process_capability
     effect process_run authorized_by process_capability
@@ -16,7 +16,7 @@ fn exercise(image: [byte; up_to 4096], pin: [byte;32], mode: u64) -> (result: [u
     let binding: host.Binding = host.Binding { digest: pin, allowed: replace(grants,2,mode != 1) };
     let caps: cap.CapabilityEnv = cap.cap_env_grant(cap.cap_env_empty(),8);
     let env: types.ResourceEnvelope = types.ResourceEnvelope { ..types.default_envelope(),
-        effects_limit: select(mode == 2,5,select(mode == 3,6,7)), steps_limit: 1000 };
+        effects_limit: select(mode == 2,5,select(mode == 3,6,select(mode == 5,12,7))), steps_limit: 1000 };
     let sleep: [byte; up_to 1024] = [47,117,115,114,47,98,105,110,47,115,108,101,101,112];
     let cat: [byte; up_to 1024] = [47,117,115,114,47,98,105,110,47,99,97,116];
     let dash: [byte; up_to 1024] = [45];

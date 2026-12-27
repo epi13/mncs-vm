@@ -203,3 +203,11 @@ Reservations persist for the session because prior views can escape.
 For a live full-budget pair, set both 64-byte limits in a private copy of
 children.mncs to 1024 and compile pair. Mode 0 returned [0,7,7,2] with
 payload baa670a9c16114e8665ce1be8477dad1291607a18dc183e41da9d3e647ce66d3.
+
+Compile std/process.mncs and tests/live/four.mncs with entry
+mncs:0.2:function:mncs.vm.live.four::four. Supervise mode 5 takes
+payload 383b0a9e10185aea181654e9b3d91a28c49fdeb1e4339e9cf44d97d26d83436b
+and a sleep grant. Fedora returned [0,12,12,2] with four Running
+handles before any cancellation and four confirmed cleanup results on
+reap. The fixture deliberately requires all four starts to succeed.
+This checks reservations, not the volume produced by sleep.
