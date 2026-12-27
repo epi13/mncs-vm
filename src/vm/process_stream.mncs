@@ -4,13 +4,13 @@ use mncs.std.process.v1 as proc;
 use mncs.vm.process_session.v1 as life;
 
 record Capture {
-    rounds: u64, duration_ms: u64, error: u64, signalled: bool, code: byte,
+    windows: u64, rounds: u64, duration_ms: u64, error: u64, signalled: bool, code: byte,
     stdout_truncated: bool, stderr_truncated: bool,
     stdout: [byte; up_to 4096], stderr: [byte; up_to 4096]
 }
 
 fn failure(code: u64) -> (result: Capture) {
-    return Capture { rounds: 0, duration_ms: 0, error: code, signalled: false, code: 0,
+    return Capture { windows: 0, rounds: 0, duration_ms: 0, error: code, signalled: false, code: 0,
         stdout_truncated: false, stderr_truncated: false, stdout: [], stderr: [] };
 }
 
@@ -90,7 +90,7 @@ fn finish(done: proc.ProcessObservation, prefix: Capture, gate: u64, live: bool)
     if live && (final.stdout.len != prefix.stdout.len || final.stderr.len != prefix.stderr.len) {
         return failure(11);
     }
-    return Capture { ..decode(done.stdout,final.stdout,final.stderr), rounds: prefix.rounds, duration_ms: done.duration_ms };
+    return Capture { ..decode(done.stdout,final.stdout,final.stderr), windows: prefix.windows, rounds: prefix.rounds, duration_ms: done.duration_ms };
 }
 
 fn before_reap(live: bool, handle: proc.ProcessHandle) -> (result: Capture)
@@ -105,10 +105,10 @@ fn before_reap(live: bool, handle: proc.ProcessHandle) -> (result: Capture)
     return drain(handle,failure(0));
 }
 
-// A nonzero rounds field is a terminal EOF acknowledgement. Otherwise
-// each accepted window contains exactly 1024 additional retained bytes.
+// A nonzero rounds field is a terminal EOF acknowledgement. The first
+// window may be a short prompt, so byte lengths cannot encode the cursor.
 fn cursor(prefix: Capture) -> (result: u64) {
-    return (prefix.stdout.len + prefix.stderr.len) >> 10;
+    return prefix.windows;
 }
 
 fn drain(handle: proc.ProcessHandle, prior: Capture) -> (result: Capture)
@@ -119,7 +119,7 @@ fn drain(handle: proc.ProcessHandle, prior: Capture) -> (result: Capture)
     effect fs_read authorized_by fs_root
     effect fs_write authorized_by fs_root
 {
-    iterate i up_to 9 carrying prefix: Capture = prior {
+    iterate i up_to 10 carrying prefix: Capture = prior {
         if prefix.error != 0 || prefix.rounds > 0 { return prefix; }
         next prefix = consume(handle,cursor(prefix),prefix);
     }
@@ -176,30 +176,30 @@ fn acknowledge(round: u64, prior: Capture) -> (result: Capture)
     if prefix.error != 0 { return prefix; }
     if !extends_prefix(prior,prefix) { return failure(11); }
     let digit: byte = (48 + round) as byte;
-    iterate j up_to 20 carrying marker: u64 = 0 {
+    iterate j up_to 22 carrying marker: u64 = 0 {
         if j < count {
             let entry: [byte; up_to 64] = fs_entry_name_at(j);
-            if entry == [101,digit] { return accept(round,prefix,true); }
-            if entry == [114,digit] { return accept(round,prefix,false); }
+            if entry == [101,digit] { return accept(round,prior,prefix,true); }
+            if entry == [114,digit] { return accept(round,prior,prefix,false); }
         }
         next marker = marker;
     }
     return failure(12);
 }
 
-fn accept(round: u64, prefix: Capture, eof: bool) -> (result: Capture)
+fn accept(round: u64, prior: Capture, prefix: Capture, eof: bool) -> (result: Capture)
     capability fs_root
     effect fs_list authorized_by fs_root
     effect fs_write authorized_by fs_root
 {
     let total: u64 = prefix.stdout.len + prefix.stderr.len;
-    let base: u64 = round * 1024;
+    let base: u64 = prior.stdout.len + prior.stderr.len;
     if eof && (total < base || total >= base + 1024) { return failure(12); }
-    if !eof && (round >= 8 || total != base + 1024) { return failure(12); }
+    if !eof && (round >= 9 || total <= base || total > base + 1024 || (round > 0 && total != base + 1024)) { return failure(12); }
     let name: [byte; up_to 64] = [97,(48 + round) as byte];
     let signal: [byte; up_to 64] = [1];
     let _ack: u64 = fs_create_file(name,signal);
-    return Capture { ..prefix, rounds: select(eof,round+1,0) };
+    return Capture { ..prefix, windows: round+1, rounds: select(eof,round+1,0) };
 }
 
 fn snapshot(count: u64) -> (result: Capture)
@@ -209,7 +209,7 @@ fn snapshot(count: u64) -> (result: Capture)
 {
     if fs_list_count() != count { return failure(5); }
     // Resolve names again after enumeration. Creation indices can move.
-    iterate j up_to 21 carrying indices: [u64;2] = [21,21] {
+    iterate j up_to 23 carrying indices: [u64;2] = [23,23] {
         if j >= count { return read_pair(indices,count); }
         let entry: [byte; up_to 64] = fs_entry_name_at(j);
         next indices = [select(entry == [111,117,116],j,indices[0]),select(entry == [101,114,114],j,indices[1])];
@@ -241,6 +241,6 @@ fn decode(receipt: [byte; up_to 1024], x: [byte; up_to 4096], y: [byte; up_to 40
     let tx: bool = receipt[3] == 1 || receipt[3] == 3;
     let ty: bool = receipt[3] >= 2;
     if (tx && x.len != 4096) || (ty && y.len != 4096) { return failure(7); }
-    return Capture { rounds: 0, duration_ms: 0, error: 0, signalled: receipt[1] == 1, code: receipt[2],
+    return Capture { windows: 0, rounds: 0, duration_ms: 0, error: 0, signalled: receipt[1] == 1, code: receipt[2],
         stdout_truncated: tx, stderr_truncated: ty, stdout: x, stderr: y };
 }

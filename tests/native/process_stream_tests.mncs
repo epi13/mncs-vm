@@ -31,3 +31,9 @@ test both_prefixes_are_immutable() -> (result: TestResult) {
         && stream.extends_prefix(base,base) && !stream.extends_prefix(base,wrong)
         && !stream.extends_prefix(base,short),20932));
 }
+
+test short_prompt_cursor_is_not_a_byte_count() -> (result: TestResult) {
+    let prompt: stream.Capture = stream.Capture { ..stream.failure(0), stdout: [63], windows: 1 };
+    return from_assertion(equals_bool(true,stream.cursor(prompt) == 1
+        && stream.cursor(stream.failure(0)) == 0 && prompt.rounds == 0,20933));
+}

@@ -1,0 +1,23 @@
+mncs 0.19;
+module mncs.vm.live.rendezvous;
+use mncs.std.process.v1 as proc;
+use mncs.vm.process_session.v1 as life;
+
+fn request(program: [byte; up_to 1024], cwd: [byte; up_to 1024], tag: byte)
+    -> (result: proc.ProcessRequest) {
+    return proc.ProcessRequest {
+        program: program, argv: [], argv_count: 0,
+        current_dir: cwd, environment: [], environment_count: 0,
+        resources: proc.ProcessResourceEnvelope { memory_high_bytes: 0, memory_max_bytes: 0,
+            swap_max_bytes: 0, has_swap_max: false, process_max: 0 },
+        stdin: [tag], stdin_chunks: [], stdin_chunk_count: 0,
+        stdout_limit: 1024, stderr_limit: 1024, deadline_ms: 10000 };
+}
+
+fn run(program: [byte; up_to 1024], cwd: [byte; up_to 1024], cancel: bool)
+    -> (result: life.Pair)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    return life.supervise_pair(request(program,cwd,65),request(program,cwd,66),cancel);
+}

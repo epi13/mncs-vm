@@ -90,3 +90,39 @@ fn finish(handle: proc.ProcessHandle, previous: Receipt, id: u64, env: types.Res
         exit_code: final.exit_code, confirmed_exit: confirmed, success: confirmed && final.success,
         outcome: select(cleaned && resolved,types.outcome_completed(),failure) };
 }
+
+// Two bounded requests in one owner. The caller supplies finite deadlines.
+// Preserve request order even if the second child finishes first. A failed
+// second admission cancels the first. No live token escapes the transaction.
+record Pair {
+    first: proc.ProcessObservation, second: proc.ProcessObservation,
+    admitted: u64, cleaned: bool, complete: bool
+}
+
+fn supervise_pair(a: proc.ProcessRequest, b: proc.ProcessRequest, cancel_both: bool)
+    -> (result: Pair)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let left: proc.ProcessStartResult = proc.start(a);
+    if !left.has_handle {
+        return Pair { first: left.observation, second: left.observation,
+            admitted: 0, cleaned: true, complete: false };
+    }
+    let right: proc.ProcessStartResult = proc.start(b);
+    if !right.has_handle {
+        let _abort: proc.ProcessObservation = proc.cancel(left.handle);
+        let closed: proc.ProcessObservation = proc.reap(left.handle);
+        return Pair { first: closed, second: right.observation,
+            admitted: 1, cleaned: settled(closed), complete: false };
+    }
+    if cancel_both {
+        let _a: proc.ProcessObservation = proc.cancel(left.handle);
+        let _b: proc.ProcessObservation = proc.cancel(right.handle);
+    }
+    let x: proc.ProcessObservation = proc.reap(left.handle);
+    let y: proc.ProcessObservation = proc.reap(right.handle);
+    let ok: bool = definitive(x.status,settled(x),x.has_exit_code,x.exit_code,x.success)
+        && definitive(y.status,settled(y),y.has_exit_code,y.exit_code,y.success);
+    return Pair { first: x, second: y, admitted: 2, cleaned: settled(x) && settled(y), complete: ok };
+}
