@@ -1,0 +1,58 @@
+mncs 0.19;
+
+// Bounded fixture adapted from the Platform process consumer.
+//
+// Uses `mncs.std.process.v1` (`process_run`, `process_start`, `process_cancel`,
+// `process_reap`) under explicit `--grant-process capability=executable`
+// authority. Never constructs shell command strings; enforces explicit argv,
+// bounded output capture, deadlines, and explicit reaping.
+module mncs.vm.live.prompt;
+
+use mncs.std.process.v1 as proc;
+
+fn default_envelope() -> (result: proc.ProcessResourceEnvelope) {
+    return proc.ProcessResourceEnvelope {
+        memory_high_bytes: 0,
+        memory_max_bytes: 0,
+        swap_max_bytes: 0,
+        has_swap_max: false,
+        process_max: 0
+    };
+}
+
+fn progress(
+    program: [byte; up_to 1024],
+    arg0: [byte; up_to 1024],
+    cwd: [byte; up_to 1024],
+    deadline_ms: u64
+) -> (result: proc.ProcessObservation)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let req: proc.ProcessRequest = proc.ProcessRequest {
+        program: program,
+        argv: [arg0],
+        argv_count: 1,
+        current_dir: cwd,
+        environment: [],
+        environment_count: 0,
+        resources: default_envelope(),
+        stdin: [98],
+        stdin_chunks: [],
+        stdin_chunk_count: 0,
+        stdout_limit: 1024,
+        stderr_limit: 1024,
+        deadline_ms: deadline_ms
+    };
+    let started: proc.ProcessStartResult = proc.start(req);
+    if !started.has_handle {
+        return started.observation;
+    }
+    let first: proc.ProcessObservation = proc.observe(started.handle);
+    let second: proc.ProcessObservation = proc.observe(started.handle);
+    let third: proc.ProcessObservation = proc.observe(started.handle);
+    let _done: proc.ProcessObservation = proc.reap(started.handle);
+    if first.stdout.len == 1 { return first; }
+    if second.stdout.len == 1 { return second; }
+    return third;
+}

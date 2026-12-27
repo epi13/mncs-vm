@@ -146,8 +146,13 @@ fn run(first: proc.ProcessRequest, second: proc.ProcessRequest, cancel_after_pro
                 cleaned: life.settled(one) && life.settled(two) };
         }
         if x.windows == s.left.windows && y.windows == s.right.windows {
-            let _first: proc.ProcessObservation = proc.observe(a.handle);
-            let _second: proc.ProcessObservation = proc.observe(b.handle);
+            // An adapter cannot exit normally before its EOF acknowledgement.
+            // Stop the peer immediately if a lane disappeared mid-stream.
+            let first_seen: proc.ProcessObservation = proc.observe(a.handle);
+            let second_seen: proc.ProcessObservation = proc.observe(b.handle);
+            if (x.rounds == 0 && first_seen.launcher_reaped) || (y.rounds == 0 && second_seen.launcher_reaped) {
+                return stop(a.handle,b.handle,next_pair,11);
+            }
         }
         next s = next_pair;
     }
