@@ -1,0 +1,155 @@
+mncs 0.19;
+module mncs.vm.stream_pair.v1;
+use mncs.std.process.v1 as proc;
+use mncs.vm.process_stream.v1 as stream;
+use mncs.vm.process_session.v1 as life;
+
+// All entries exist before either adapter can write. Appends leave the
+// directory's index order stable. Each lane owns its output and marker.
+// Only this supervisor appends acknowledgements.
+record Lane { out: u64, err: u64, marker: u64, ack: u64 }
+record Pair { left: stream.Capture, right: stream.Capture, error: u64, cleaned: bool }
+
+fn empty(code: u64, cleaned: bool) -> (result: Pair) {
+    return Pair { left: stream.failure(code), right: stream.failure(code), error: code, cleaned: cleaned };
+}
+
+fn prepare(tag: byte) -> (result: u64)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let blank: [byte; up_to 64] = [];
+    let name_a: [byte; up_to 64] = [tag,97];
+    let _a: u64 = fs_create_file(name_a,blank);
+    let name_e: [byte; up_to 64] = [tag,101];
+    let _e: u64 = fs_create_file(name_e,blank);
+    let name_m: [byte; up_to 64] = [tag,109];
+    let _m: u64 = fs_create_file(name_m,blank);
+    let name_o: [byte; up_to 64] = [tag,111];
+    let _o: u64 = fs_create_file(name_o,blank);
+    return fs_list_count();
+}
+
+fn locate(tag: byte) -> (result: Lane)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+{
+    iterate i up_to 9 carrying x: Lane = Lane { out: 9, err: 9, marker: 9, ack: 9 } {
+        let name: [byte; up_to 64] = fs_entry_name_at(i);
+        next x = Lane { out: select(name == [tag,111],i,x.out), err: select(name == [tag,101],i,x.err),
+            marker: select(name == [tag,109],i,x.marker), ack: select(name == [tag,97],i,x.ack) };
+    }
+    return x;
+}
+
+fn ready(x: Lane) -> (result: bool) {
+    return x.out < 9 && x.err < 9 && x.marker < 9 && x.ack < 9;
+}
+
+fn poll(x: Lane, old: stream.Capture) -> (result: stream.Capture)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    if old.error != 0 || old.rounds > 0 { return old; }
+    let n: u64 = old.windows;
+    let seen: u64 = fs_entry_size_at(x.marker);
+    if seen == n { return old; }
+    if n >= 10 || seen != n+1 || fs_entry_size_at(x.ack) != n { return stream.failure(12); }
+    let marker: [byte; up_to 64] = fs_read_bytes_at(x.marker,n,1);
+    let eof: bool = marker == [101];
+    if !eof && marker != [114] { return stream.failure(12); }
+    let fresh: stream.Capture = stream.read_pair([x.out,x.err],9);
+    if fresh.error != 0 || !stream.extends_prefix(old,fresh) { return stream.failure(11); }
+    let size: u64 = fresh.stdout.len + fresh.stderr.len;
+    let base: u64 = old.stdout.len + old.stderr.len;
+    if eof && size >= base+1024 { return stream.failure(12); }
+    if !eof && (n >= 9 || size <= base || size > base+1024 || (n > 0 && size != base+1024)) {
+        return stream.failure(12);
+    }
+    let signal: [byte; up_to 64] = [1];
+    let _sent: u64 = fs_append_bytes_at(x.ack,signal);
+    if fs_entry_size_at(x.ack) != seen { return stream.failure(13); }
+    return stream.Capture { ..fresh, windows: seen, rounds: select(eof,seen,0) };
+}
+
+fn finish(obs: proc.ProcessObservation, data: stream.Capture) -> (result: stream.Capture) {
+    if data.rounds == 0 || !obs.success || !life.definitive(obs.status,life.settled(obs),
+        obs.has_exit_code,obs.exit_code,obs.success) || obs.stdout_truncated || obs.stderr_truncated {
+        return stream.failure(4);
+    }
+    let receipt: stream.Capture = stream.decode(obs.stdout,data.stdout,data.stderr);
+    return stream.Capture { ..receipt, windows: data.windows, rounds: data.rounds, duration_ms: obs.duration_ms };
+}
+
+fn stop(a: proc.ProcessHandle, b: proc.ProcessHandle, state: Pair, code: u64) -> (result: Pair)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let _x: proc.ProcessObservation = proc.cancel(a);
+    let _y: proc.ProcessObservation = proc.cancel(b);
+    let x: proc.ProcessObservation = proc.reap(a);
+    let y: proc.ProcessObservation = proc.reap(b);
+    return Pair { ..state, error: code, cleaned: life.settled(x) && life.settled(y) };
+}
+
+fn run(first: proc.ProcessRequest, second: proc.ProcessRequest, cancel_after_prompt: bool)
+    -> (result: Pair)
+    capability process_capability
+    capability fs_root
+    effect process_run authorized_by process_capability
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    if fs_list_count() != 0 || first.current_dir != second.current_dir || first.program != second.program
+        || first.argv_count != 0 || second.argv_count != 0 || first.stdout_limit < 4 || second.stdout_limit < 4 {
+        return empty(1,true);
+    }
+    let count: u64 = prepare(48);
+    let total: u64 = prepare(49);
+    if count != 4 || total != 8 { return empty(1,true); }
+    let a: proc.ProcessStartResult = proc.start(proc.ProcessRequest { ..first, argv: [[48]], argv_count: 1 });
+    if !a.has_handle { return empty(2,true); }
+    let b: proc.ProcessStartResult = proc.start(proc.ProcessRequest { ..second, argv: [[49]], argv_count: 1 });
+    if !b.has_handle {
+        let _abort: proc.ProcessObservation = proc.cancel(a.handle);
+        let done: proc.ProcessObservation = proc.reap(a.handle);
+        return empty(2,life.settled(done));
+    }
+    let init: Pair = empty(0,false);
+    if !a.observation.containment_supported || !b.observation.containment_supported {
+        return stop(a.handle,b.handle,init,3);
+    }
+    let go: [byte; up_to 64] = [103,111];
+    let signal: [byte; up_to 64] = [1];
+    let _gate: u64 = fs_create_file(go,signal);
+    if fs_list_count() != 9 { return stop(a.handle,b.handle,init,5); }
+    let left: Lane = locate(48);
+    let right: Lane = locate(49);
+    if !ready(left) || !ready(right) { return stop(a.handle,b.handle,init,6); }
+    iterate i up_to 512 carrying s: Pair = init {
+        if fs_list_count() != 9 { return stop(a.handle,b.handle,s,5); }
+        let x: stream.Capture = poll(left,s.left);
+        let y: stream.Capture = poll(right,s.right);
+        let next_pair: Pair = Pair { ..s, left: x, right: y };
+        if x.error != 0 || y.error != 0 { return stop(a.handle,b.handle,next_pair,7); }
+        if cancel_after_prompt && x.windows > 0 && y.windows > 0 { return stop(a.handle,b.handle,next_pair,8); }
+        if x.rounds > 0 && y.rounds > 0 {
+            let one: proc.ProcessObservation = proc.reap(a.handle);
+            let two: proc.ProcessObservation = proc.reap(b.handle);
+            let l: stream.Capture = finish(one,x);
+            let r: stream.Capture = finish(two,y);
+            return Pair { left: l, right: r, error: select(l.error == 0 && r.error == 0,0,9),
+                cleaned: life.settled(one) && life.settled(two) };
+        }
+        if x.windows == s.left.windows && y.windows == s.right.windows {
+            let _first: proc.ProcessObservation = proc.observe(a.handle);
+            let _second: proc.ProcessObservation = proc.observe(b.handle);
+        }
+        next s = next_pair;
+    }
+    return stop(a.handle,b.handle,s,10);
+}
