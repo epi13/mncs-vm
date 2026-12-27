@@ -4,13 +4,13 @@ use mncs.std.process.v1 as proc;
 use mncs.vm.process_session.v1 as life;
 
 record Capture {
-    duration_ms: u64, error: u64, signalled: bool, code: byte,
+    rounds: u64, duration_ms: u64, error: u64, signalled: bool, code: byte,
     stdout_truncated: bool, stderr_truncated: bool,
     stdout: [byte; up_to 4096], stderr: [byte; up_to 4096]
 }
 
 fn failure(code: u64) -> (result: Capture) {
-    return Capture { duration_ms: 0, error: code, signalled: false, code: 0,
+    return Capture { rounds: 0, duration_ms: 0, error: code, signalled: false, code: 0,
         stdout_truncated: false, stderr_truncated: false, stdout: [], stderr: [] };
 }
 
@@ -76,13 +76,13 @@ fn transact(req: proc.ProcessRequest, live: bool) -> (result: Capture)
     if !done.success || !life.definitive(done.status,cleaned,done.has_exit_code,done.exit_code,done.success)
         || done.stdout.len != 4 || done.stdout_truncated || done.stderr_truncated { return failure(4); }
     if gate != 0 { return failure(5); }
-    let final: Capture = snapshot(select(live,5,3));
+    let final: Capture = snapshot(3 + 2 * prefix.rounds);
     if final.error != 0 { return final; }
-    if prefix.stdout.len > final.stdout.len || prefix.stderr.len > final.stderr.len { return failure(11); }
-    if final.stdout[0..prefix.stdout.len] != prefix.stdout || final.stderr[0..prefix.stderr.len] != prefix.stderr {
+    if !extends_prefix(prefix,final) { return failure(11); }
+    if live && (final.stdout.len != prefix.stdout.len || final.stderr.len != prefix.stderr.len) {
         return failure(11);
     }
-    return Capture { ..decode(done.stdout,final.stdout,final.stderr), duration_ms: done.duration_ms };
+    return Capture { ..decode(done.stdout,final.stdout,final.stderr), rounds: prefix.rounds, duration_ms: done.duration_ms };
 }
 
 fn before_reap(live: bool, handle: proc.ProcessHandle) -> (result: Capture)
@@ -94,28 +94,72 @@ fn before_reap(live: bool, handle: proc.ProcessHandle) -> (result: Capture)
     effect fs_write authorized_by fs_root
 {
     if !live { return failure(0); }
-    iterate i up_to 128 carrying count: u64 = 0 {
-        if count >= 4 { return acknowledge(); }
-        let seen: proc.ProcessObservation = proc.observe(handle);
-        if seen.launcher_reaped { return failure(10); }
-        next count = fs_list_count();
+    iterate i up_to 9 carrying prefix: Capture = failure(0) {
+        if prefix.error != 0 || prefix.rounds > 0 { return prefix; }
+        next prefix = consume(handle,i,prefix);
     }
-    if count == 4 { return acknowledge(); }
+    return prefix;
+}
+
+fn extends_prefix(old: Capture, fresh: Capture) -> (result: bool) {
+    if old.stdout.len > fresh.stdout.len || old.stderr.len > fresh.stderr.len { return false; }
+    return fresh.stdout[0..old.stdout.len] == old.stdout && fresh.stderr[0..old.stderr.len] == old.stderr;
+}
+
+fn consume(handle: proc.ProcessHandle, round: u64, prior: Capture) -> (result: Capture)
+    capability process_capability
+    capability fs_root
+    effect process_run authorized_by process_capability
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let count: u64 = 4 + 2 * round;
+    iterate i up_to 128 carrying seen: u64 = 0 {
+        if seen >= count { return acknowledge(round,prior); }
+        let obs: proc.ProcessObservation = proc.observe(handle);
+        if obs.launcher_reaped { return failure(10); }
+        next seen = fs_list_count();
+    }
+    if seen == count { return acknowledge(round,prior); }
     return failure(10);
 }
 
-fn acknowledge() -> (result: Capture)
+fn acknowledge(round: u64, prior: Capture) -> (result: Capture)
     capability fs_root
     effect fs_list authorized_by fs_root
     effect fs_read authorized_by fs_root
     effect fs_write authorized_by fs_root
 {
-    let prefix: Capture = snapshot(4);
+    let count: u64 = 4 + 2 * round;
+    let prefix: Capture = snapshot(count);
     if prefix.error != 0 { return prefix; }
-    let name: [byte; up_to 64] = [97,99,107];
+    if !extends_prefix(prior,prefix) { return failure(11); }
+    let digit: byte = (48 + round) as byte;
+    iterate j up_to 20 carrying marker: u64 = 0 {
+        if j < count {
+            let entry: [byte; up_to 64] = fs_entry_name_at(j);
+            if entry == [101,digit] { return accept(round,prefix,true); }
+            if entry == [114,digit] { return accept(round,prefix,false); }
+        }
+        next marker = marker;
+    }
+    return failure(12);
+}
+
+fn accept(round: u64, prefix: Capture, eof: bool) -> (result: Capture)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let total: u64 = prefix.stdout.len + prefix.stderr.len;
+    let base: u64 = round * 1024;
+    if eof && (total < base || total >= base + 1024) { return failure(12); }
+    if !eof && (round >= 8 || total != base + 1024) { return failure(12); }
+    let name: [byte; up_to 64] = [97,(48 + round) as byte];
     let signal: [byte; up_to 64] = [1];
     let _ack: u64 = fs_create_file(name,signal);
-    return prefix;
+    return Capture { ..prefix, rounds: select(eof,round+1,0) };
 }
 
 fn snapshot(count: u64) -> (result: Capture)
@@ -125,7 +169,7 @@ fn snapshot(count: u64) -> (result: Capture)
 {
     if fs_list_count() != count { return failure(5); }
     // Resolve names again after enumeration. Creation indices can move.
-    iterate j up_to 5 carrying indices: [u64;2] = [5,5] {
+    iterate j up_to 21 carrying indices: [u64;2] = [21,21] {
         if j >= count { return read_pair(indices,count); }
         let entry: [byte; up_to 64] = fs_entry_name_at(j);
         next indices = [select(entry == [111,117,116],j,indices[0]),select(entry == [101,114,114],j,indices[1])];
@@ -157,6 +201,6 @@ fn decode(receipt: [byte; up_to 1024], x: [byte; up_to 4096], y: [byte; up_to 40
     let tx: bool = receipt[3] == 1 || receipt[3] == 3;
     let ty: bool = receipt[3] >= 2;
     if (tx && x.len != 4096) || (ty && y.len != 4096) { return failure(7); }
-    return Capture { duration_ms: 0, error: 0, signalled: receipt[1] == 1, code: receipt[2],
+    return Capture { rounds: 0, duration_ms: 0, error: 0, signalled: receipt[1] == 1, code: receipt[2],
         stdout_truncated: tx, stderr_truncated: ty, stdout: x, stderr: y };
 }
