@@ -21,3 +21,21 @@ fn exercise(limit: u64) -> (result: life.Receipt)
     let caps: cap.CapabilityEnv = cap.cap_env_grant(cap.cap_env_empty(), select(limit == 5, 8, 7));
     return life.cancel_scope(req, caps, 7, env, types.usage_init());
 }
+
+// Run the same bounded transaction against a short-lived executable.
+// A missing unit-readiness observation must remain visible in the receipt.
+fn fast(ok: bool) -> (result: life.Receipt)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let yes: [byte; up_to 1024] = [47,117,115,114,47,98,105,110,47,116,114,117,101];
+    let no: [byte; up_to 1024] = [47,117,115,114,47,98,105,110,47,102,97,108,115,101];
+    let resources: proc.ProcessResourceEnvelope = proc.ProcessResourceEnvelope {
+        memory_high_bytes: 0, memory_max_bytes: 0, swap_max_bytes: 0, has_swap_max: false, process_max: 0 };
+    let req: proc.ProcessRequest = proc.ProcessRequest {
+        program: select(ok,yes,no), argv: [], argv_count: 0, current_dir: [47,116,109,112],
+        environment: [], environment_count: 0, resources: resources,
+        stdin: [], stdin_chunks: [], stdin_chunk_count: 0,
+        stdout_limit: 64, stderr_limit: 64, deadline_ms: 3000 };
+    return life.cancel_scope(req,cap.cap_env_grant(cap.cap_env_empty(),7),7,types.default_envelope(),types.usage_init());
+}

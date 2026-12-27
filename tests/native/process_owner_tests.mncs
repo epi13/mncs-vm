@@ -3,6 +3,8 @@ module mncs.vm.tests.process_owner;
 use mncs.test.assertions;
 use mncs.test.suite;
 use mncs.vm.process_host.v1 as host;
+use mncs.vm.process_session.v1 as life;
+use mncs.std.process.v1 as proc;
 
 test distinct_generations_and_cleanup_credits() -> (result: TestResult) {
     let empty: host.Child = host.vacant();
@@ -14,4 +16,15 @@ test distinct_generations_and_cleanup_credits() -> (result: TestResult) {
     return from_assertion(equals_bool(true,host.reserve(children) == 3 && host.reserve(reuse) == 2
         && host.find(children,0) == 2 && host.find(children,2) == 1 && host.find(reuse,1) == 4
         && host.find(reuse,3) == 0 && host.find(full,0) == 4,20920));
+}
+
+test exit_requires_authoritative_status() -> (result: TestResult) {
+    let exited: proc.ProcessStatus = proc.ProcessStatus.Exited;
+    return from_assertion(equals_bool(true,life.definitive(exited,true,true,0,true)
+        && life.definitive(exited,true,true,1,false)
+        && !life.definitive(exited,true,true,0,false)
+        && !life.definitive(exited,false,true,0,true)
+        && !life.definitive(exited,true,false,0,true)
+        && !life.definitive(proc.ProcessStatus.Unknown,true,true,0,true)
+        && !life.definitive(proc.ProcessStatus.Cancelled,true,true,0,true),20921));
 }

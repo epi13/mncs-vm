@@ -173,3 +173,25 @@ order. Mode 1 denies observe, mode 2 cannot fund the second start and
 mode 3 spends every remaining credit on cleanup. Failed dispatch may
 charge an effect without calling the provider. Binary verifies the five
 bytes 77, 78, 0, 255, 10 from inline input and two successive chunks.
+
+### Fast exits in typed sessions
+
+The cancel_scope receipt records the initial status at start. If the
+launcher is already reaped with confirmed cleanup, the session goes
+straight to the final reap. If observation establishes the same facts,
+it skips cancellation. The transaction still reserves four credits
+before launch because a running child may need every operation.
+
+A confirmed exit requires Exited, cleanup, an exit code and a matching
+success bit. An ordinary nonzero exit is definitive but unsuccessful.
+A cancelled process can return launcher code zero without succeeding.
+Provider failure detail 53 indicates unconfirmed cleanup. Detail 54
+indicates cleanup with unresolved terminal status or contradictory exit
+facts. The receipt retains the raw launcher code separately. The Fedora
+provider may lose transient-unit readiness for fast successful commands.
+This requires upstream provider evidence. Do not retry to infer success.
+
+Run tests/live/process.mncs fast with a Boolean and an individual grant
+for /usr/bin/true or /usr/bin/false. The five independent true trials in
+evidence/gen10-fast-exit.json all reported Unknown. The false trial
+confirmed exit code 1. Both paths used only start and reap.

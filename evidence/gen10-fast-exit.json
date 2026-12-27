@@ -1,0 +1,242 @@
+{
+  "false.json": {
+    "receipt": {
+      "cancel_requested": false,
+      "cancel_status": "Unknown",
+      "cleanup_complete": true,
+      "confirmed_exit": true,
+      "exit_code": 1,
+      "final_status": "Exited",
+      "has_exit_code": true,
+      "initial_status": "Exited",
+      "observed": false,
+      "outcome": {
+        "code": 0,
+        "detail_code": 0,
+        "kind": 0
+      },
+      "reaped": true,
+      "started": true,
+      "success": false,
+      "usage": {
+        "call_depth": 0,
+        "effects": 2,
+        "iterations": 0,
+        "max_call_depth": 0,
+        "max_memory_cells": 0,
+        "memory_cells": 0,
+        "steps": 0
+      }
+    },
+    "effects": [
+      "process_start",
+      "process_reap"
+    ]
+  },
+  "sleep.json": {
+    "receipt": {
+      "cancel_requested": true,
+      "cancel_status": "Cancelled",
+      "cleanup_complete": true,
+      "confirmed_exit": false,
+      "exit_code": 0,
+      "final_status": "Cancelled",
+      "has_exit_code": true,
+      "initial_status": "Running",
+      "observed": true,
+      "outcome": {
+        "code": 0,
+        "detail_code": 0,
+        "kind": 0
+      },
+      "reaped": true,
+      "started": true,
+      "success": false,
+      "usage": {
+        "call_depth": 0,
+        "effects": 4,
+        "iterations": 0,
+        "max_call_depth": 0,
+        "max_memory_cells": 0,
+        "memory_cells": 0,
+        "steps": 0
+      }
+    },
+    "effects": [
+      "process_start",
+      "process_observe",
+      "process_cancel",
+      "process_reap"
+    ]
+  },
+  "true.json": {
+    "receipt": {
+      "cancel_requested": false,
+      "cancel_status": "Unknown",
+      "cleanup_complete": true,
+      "confirmed_exit": false,
+      "exit_code": 0,
+      "final_status": "Unknown",
+      "has_exit_code": true,
+      "initial_status": "Unknown",
+      "observed": false,
+      "outcome": {
+        "code": 7,
+        "detail_code": 54,
+        "kind": 7
+      },
+      "reaped": true,
+      "started": true,
+      "success": false,
+      "usage": {
+        "call_depth": 0,
+        "effects": 2,
+        "iterations": 0,
+        "max_call_depth": 0,
+        "max_memory_cells": 0,
+        "memory_cells": 0,
+        "steps": 0
+      }
+    },
+    "effects": [
+      "process_start",
+      "process_reap"
+    ]
+  },
+  "true1.json": {
+    "receipt": {
+      "cancel_requested": false,
+      "cancel_status": "Unknown",
+      "cleanup_complete": true,
+      "confirmed_exit": false,
+      "exit_code": 0,
+      "final_status": "Unknown",
+      "has_exit_code": true,
+      "initial_status": "Unknown",
+      "observed": false,
+      "outcome": {
+        "code": 7,
+        "detail_code": 54,
+        "kind": 7
+      },
+      "reaped": true,
+      "started": true,
+      "success": false,
+      "usage": {
+        "call_depth": 0,
+        "effects": 2,
+        "iterations": 0,
+        "max_call_depth": 0,
+        "max_memory_cells": 0,
+        "memory_cells": 0,
+        "steps": 0
+      }
+    },
+    "effects": [
+      "process_start",
+      "process_reap"
+    ]
+  },
+  "true2.json": {
+    "receipt": {
+      "cancel_requested": false,
+      "cancel_status": "Unknown",
+      "cleanup_complete": true,
+      "confirmed_exit": false,
+      "exit_code": 0,
+      "final_status": "Unknown",
+      "has_exit_code": true,
+      "initial_status": "Unknown",
+      "observed": false,
+      "outcome": {
+        "code": 7,
+        "detail_code": 54,
+        "kind": 7
+      },
+      "reaped": true,
+      "started": true,
+      "success": false,
+      "usage": {
+        "call_depth": 0,
+        "effects": 2,
+        "iterations": 0,
+        "max_call_depth": 0,
+        "max_memory_cells": 0,
+        "memory_cells": 0,
+        "steps": 0
+      }
+    },
+    "effects": [
+      "process_start",
+      "process_reap"
+    ]
+  },
+  "true3.json": {
+    "receipt": {
+      "cancel_requested": false,
+      "cancel_status": "Unknown",
+      "cleanup_complete": true,
+      "confirmed_exit": false,
+      "exit_code": 0,
+      "final_status": "Unknown",
+      "has_exit_code": true,
+      "initial_status": "Unknown",
+      "observed": false,
+      "outcome": {
+        "code": 7,
+        "detail_code": 54,
+        "kind": 7
+      },
+      "reaped": true,
+      "started": true,
+      "success": false,
+      "usage": {
+        "call_depth": 0,
+        "effects": 2,
+        "iterations": 0,
+        "max_call_depth": 0,
+        "max_memory_cells": 0,
+        "memory_cells": 0,
+        "steps": 0
+      }
+    },
+    "effects": [
+      "process_start",
+      "process_reap"
+    ]
+  },
+  "true4.json": {
+    "receipt": {
+      "cancel_requested": false,
+      "cancel_status": "Unknown",
+      "cleanup_complete": true,
+      "confirmed_exit": false,
+      "exit_code": 0,
+      "final_status": "Unknown",
+      "has_exit_code": true,
+      "initial_status": "Unknown",
+      "observed": false,
+      "outcome": {
+        "code": 7,
+        "detail_code": 54,
+        "kind": 7
+      },
+      "reaped": true,
+      "started": true,
+      "success": false,
+      "usage": {
+        "call_depth": 0,
+        "effects": 2,
+        "iterations": 0,
+        "max_call_depth": 0,
+        "max_memory_cells": 0,
+        "memory_cells": 0,
+        "steps": 0
+      }
+    },
+    "effects": [
+      "process_start",
+      "process_reap"
+    ]
+  }
+}

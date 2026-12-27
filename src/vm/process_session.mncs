@@ -16,7 +16,11 @@ record Receipt {
     final_status: proc.ProcessStatus,
     cancel_requested: bool,
     reaped: bool,
-    cleanup_complete: bool
+    cleanup_complete: bool,
+    has_exit_code: bool,
+    exit_code: i64,
+    confirmed_exit: bool,
+    success: bool
 }
 
 fn cancel_scope(request: proc.ProcessRequest, caps: cap.CapabilityEnv, id: u64,
@@ -26,7 +30,8 @@ fn cancel_scope(request: proc.ProcessRequest, caps: cap.CapabilityEnv, id: u64,
 {
     let denied: Receipt = Receipt { outcome: types.outcome_capability_denied(id, 33), usage: usage,
         started: false, observed: false, initial_status: proc.ProcessStatus.Unknown,
-        cancel_status: proc.ProcessStatus.Unknown, final_status: proc.ProcessStatus.Unknown, cancel_requested: false, reaped: false, cleanup_complete: false };
+        cancel_status: proc.ProcessStatus.Unknown, final_status: proc.ProcessStatus.Unknown, cancel_requested: false, reaped: false, cleanup_complete: false,
+        has_exit_code: false, exit_code: 0, confirmed_exit: false, success: false };
     if caps.granted_count > 16 || !cap.cap_is_granted(caps, id) { return denied; }
     if request.deadline_ms == 0 || request.argv_count != request.argv.len
         || request.environment_count != request.environment.len || request.stdin_chunk_count != request.stdin_chunks.len {
@@ -40,15 +45,48 @@ fn cancel_scope(request: proc.ProcessRequest, caps: cap.CapabilityEnv, id: u64,
     if !start.has_handle {
         return Receipt { ..denied, usage: first.usage, initial_status: start.observation.status, outcome: types.outcome_provider_failure(id, 52) };
     }
+    let opened: Receipt = Receipt { ..denied, started: true, usage: first.usage, initial_status: start.observation.status };
+    if settled(start.observation) { return finish(start.handle,opened,id,env); }
     let observed: proc.ProcessObservation = proc.observe(start.handle);
     let second: types.MeterResult = types.charge_effect(first.usage, env);
+    let seen: Receipt = Receipt { ..opened, observed: true, usage: second.usage };
+    if settled(observed) { return finish(start.handle,seen,id,env); }
     let cancelled: proc.ProcessObservation = proc.cancel(start.handle);
     let third: types.MeterResult = types.charge_effect(second.usage, env);
-    let final: proc.ProcessObservation = proc.reap(start.handle);
-    let fourth: types.MeterResult = types.charge_effect(third.usage, env);
-    let cleaned: bool = final.has_cleanup_result && final.cleanup_complete && final.launcher_reaped;
-    return Receipt { usage: fourth.usage, started: true, observed: true,
-        initial_status: observed.status, cancel_status: cancelled.status, final_status: final.status,
-        cancel_requested: true, reaped: final.launcher_reaped, cleanup_complete: cleaned,
-        outcome: select(cleaned, types.outcome_completed(), types.outcome_provider_failure(id, 53)) };
+    let stopped: Receipt = Receipt { ..seen, usage: third.usage,
+        cancel_status: cancelled.status, cancel_requested: cancelled.cancellation_requested };
+    return finish(start.handle,stopped,id,env);
+}
+
+fn settled(r: proc.ProcessObservation) -> (result: bool) {
+    return r.launcher_reaped && r.has_cleanup_result && r.cleanup_complete;
+}
+
+// Cleanup and exit are independent facts. A launcher code does not
+// establish that a transient unit actually ran the requested program.
+fn definitive(status: proc.ProcessStatus, cleaned: bool, has_code: bool, code: i64, success: bool) -> (result: bool) {
+    let exited: bool = match status {
+        Running => false, Exited => true, Cancelled => false, TimedOut => false,
+        ResourceExhausted => false, OutputExhausted => false, Unsupported => false, Unknown => false
+    };
+    return exited && cleaned && has_code && success == (code == 0);
+}
+
+fn finish(handle: proc.ProcessHandle, previous: Receipt, id: u64, env: types.ResourceEnvelope) -> (result: Receipt)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let final: proc.ProcessObservation = proc.reap(handle);
+    let charged: types.MeterResult = types.charge_effect(previous.usage,env);
+    let cleaned: bool = settled(final);
+    let confirmed: bool = definitive(final.status,cleaned,final.has_exit_code,final.exit_code,final.success);
+    let resolved: bool = match final.status {
+        Running => false, Exited => confirmed, Cancelled => true, TimedOut => true,
+        ResourceExhausted => true, OutputExhausted => true, Unsupported => false, Unknown => false
+    };
+    let failure: types.VmOutcome = types.outcome_provider_failure(id,select(cleaned,54,53));
+    return Receipt { ..previous, usage: charged.usage, final_status: final.status,
+        reaped: final.launcher_reaped, cleanup_complete: cleaned, has_exit_code: final.has_exit_code,
+        exit_code: final.exit_code, confirmed_exit: confirmed, success: confirmed && final.success,
+        outcome: select(cleaned && resolved,types.outcome_completed(),failure) };
 }
