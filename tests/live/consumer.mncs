@@ -31,8 +31,8 @@ fn create(image: [byte; up_to 4096], pin: [byte; 32], name: [byte; up_to 64],
     if done.outcome.kind != 0 { return 10000 * done.outcome.kind + done.outcome.code; }
     if !done.has_returned || done.returned.kind != 5 || done.returned.pool_len != 7 { return 903; }
     let off: u64 = done.returned.pool_offset;
-    if done.pool.items[off].scalar != 0 || done.pool.items[off+4].scalar != content.len
-        || done.pool.items[off+6].scalar != 1 { return 904; }
+    if types.pool_at(done.pool,off).scalar != 0 || types.pool_at(done.pool,off+4).scalar != content.len
+        || types.pool_at(done.pool,off+6).scalar != 1 { return 904; }
     return done.effects.count;
 }
 
@@ -88,7 +88,7 @@ fn durable(image: [byte; up_to 4096], pin: [byte;32], name: [byte; up_to 64],
     if done.outcome.kind != 0 { return [900,done.outcome.kind,done.outcome.code,done.effects.count]; }
     if !done.has_returned || done.returned.kind != 5 || done.returned.pool_len != 7 { return [903]; }
     let i: u64 = done.returned.pool_offset;
-    return [done.pool.items[i].scalar, done.pool.items[i+1].scalar, done.pool.items[i+2].scalar,
-        done.pool.items[i+3].scalar, done.pool.items[i+4].scalar, done.pool.items[i+5].scalar,
-        done.pool.items[i+6].scalar, done.effects.count];
+    return [types.pool_at(done.pool,i).scalar, types.pool_at(done.pool,i+1).scalar, types.pool_at(done.pool,i+2).scalar,
+        types.pool_at(done.pool,i+3).scalar, types.pool_at(done.pool,i+4).scalar, types.pool_at(done.pool,i+5).scalar,
+        types.pool_at(done.pool,i+6).scalar, done.effects.count];
 }

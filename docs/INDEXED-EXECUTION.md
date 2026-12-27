@@ -87,7 +87,7 @@ authorize the actual executable. Capability 8 alone grants no OS access.
 The process ABI uses the pinned std.process declaration layout. Request
 and resource record indices are 3 and 2. The decoder validates pool ranges,
 word widths, counts, byte cells, deadline and capture limits. It accepts
-up to 256 argv entries, each up to 1024 bytes, within the 4096-cell pool.
+up to 256 argv entries, each up to 1024 bytes, within the 12288-cell pool.
 The public Platform fixtures use a single argument. Inline stdin is limited
 to 4096 bytes with up to 256 additional 4096-byte chunks within the shared
 pool. Nonempty environment entries and producer-side capture paging remain
@@ -151,7 +151,7 @@ the same snapshot or its verified extension. A cursor at the current end
 returns a valid empty page. A cursor beyond the end fails. The more flag
 only describes the current snapshot. Check provider status and truncation
 separately. Input decoding uses the same validated reader and preserves
-chunk boundaries, order and binary zeroes. The 4096-cell VM pool also
+chunk boundaries, order and binary zeroes. The 12288-cell VM pool also
 contains launch records and descriptors, so maximum sizes are conditional.
 
 ### Overlapping children
@@ -195,3 +195,11 @@ Run tests/live/process.mncs fast with a Boolean and an individual grant
 for /usr/bin/true or /usr/bin/false. The five independent true trials in
 evidence/gen10-fast-exit.json all reported Unknown. The false trial
 confirmed exit code 1. Both paths used only start and reap.
+
+The pool uses three banks of 4096 cells. Logical spans may cross either
+boundary. Four simultaneous children can reserve both 1024-byte streams
+each with 4096 cells left for all other values, including observations.
+Reservations persist for the session because prior views can escape.
+For a live full-budget pair, set both 64-byte limits in a private copy of
+children.mncs to 1024 and compile pair. Mode 0 returned [0,7,7,2] with
+payload baa670a9c16114e8665ce1be8477dad1291607a18dc183e41da9d3e647ce66d3.

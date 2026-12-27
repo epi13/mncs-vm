@@ -5,7 +5,7 @@ use mncs.vm.types.v1 as types;
 // Only construct spans over cells owned by this call.
 record Span { ok: bool, pool: types.ValuePool, value: types.VmValue }
 fn bytes(pool: types.ValuePool, data: [byte; up_to 1024], bound: u64) -> (result: Span) {
-    if data.len > bound || pool.len > 4096 - data.len {
+    if data.len > bound || pool.len > types.pool_capacity() - data.len {
         return Span { ok: false, pool: pool, value: types.unit_value() };
     }
     let v: types.VmValue = types.sequence_value(2,bound,pool.len,data.len,data.len);

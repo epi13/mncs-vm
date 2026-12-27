@@ -21,7 +21,7 @@ fn read(image: [byte; up_to 4096], pinned: [byte; 32]) -> (result: u64)
     let done: engine.VmState = cli.run_indexed_bytes(image, req, cap.cap_env_grant(cap.cap_env_empty(), 7), binding);
     if done.outcome.kind != 0 { return 256 + done.outcome.kind; }
     if !done.has_returned || done.returned.pool_len != 1 { return 999; }
-    return done.pool.items[done.returned.pool_offset].scalar;
+    return types.pool_at(done.pool,done.returned.pool_offset).scalar;
 }
 
 // Trusted qualification fixture. The owner supplies a pinned image with a
@@ -41,7 +41,7 @@ fn durable(image: [byte; up_to 4096], pinned: [byte; 32]) -> (result: u64)
     if done.outcome.kind != 0 { return 10000 * done.outcome.kind + done.outcome.code; }
     if !done.has_returned || done.returned.kind != 5 || done.returned.pool_len != 7 { return 999; }
     let off: u64 = done.returned.pool_offset;
-    if done.pool.items[off].scalar != 0 || done.pool.items[off +% 4].scalar != 2
-        || done.pool.items[off +% 6].scalar != 1 { return 998; }
+    if types.pool_at(done.pool,off).scalar != 0 || types.pool_at(done.pool,off +% 4).scalar != 2
+        || types.pool_at(done.pool,off +% 6).scalar != 1 { return 998; }
     return done.effects.count;
 }

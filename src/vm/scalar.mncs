@@ -401,8 +401,8 @@ fn compare_byte_seq_chunk(
     iterate j up_to 64 carrying ord: u64 = 0 {
         let pos: u64 = start +% j;
         if pos >= min_len || ord != 0 { return ord; }
-        let lb: u64 = pool.items[lhs_off +% pos].scalar & 255;
-        let rb: u64 = pool.items[rhs_off +% pos].scalar & 255;
+        let lb: u64 = types.pool_at(pool,lhs_off +% pos).scalar & 255;
+        let rb: u64 = types.pool_at(pool,rhs_off +% pos).scalar & 255;
         let step_ord: u64 = select(lb < rb, 1, select(lb > rb, 2, 0));
         next ord = step_ord;
     }

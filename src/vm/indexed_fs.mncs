@@ -28,10 +28,10 @@ fn operand(pool: types.ValuePool, v: types.VmValue, bytes: bool) -> (result: Ope
         return Operand { ..bad, valid: v.kind == 3 && v.bits == 64 && !v.signed, number: v.scalar };
     }
     if (v.kind != 7 && v.kind != 8) || v.aux != 2 || v.pool_len > 64 || v.pool_len > v.aux2
-        || pool.len > 4096 || v.pool_offset > pool.len || v.pool_len > pool.len -% v.pool_offset { return bad; }
+        || pool.len > types.pool_capacity() || v.pool_offset > pool.len || v.pool_len > pool.len -% v.pool_offset { return bad; }
     iterate i up_to 64 carrying buf: [byte; 64] = [0; 64] {
         if i >= v.pool_len { return Operand { valid: true, number: 0, data: buf[0..i] }; }
-        let item: types.VmValue = pool.items[v.pool_offset +% i];
+        let item: types.VmValue = types.pool_at(pool,v.pool_offset +% i);
         if item.kind != 2 || item.scalar > 255 { return bad; }
         next buf = replace(buf, i, item.scalar as byte);
     }
@@ -122,7 +122,7 @@ fn dispatch(prog: bc.VmProgram, st: engine.VmState, binding: Binding, inst: bc.I
 }
 
 fn commit_bytes(st: engine.VmState, frame: engine.VmFrame, dst: u64, data: [byte; up_to 64]) -> (result: engine.VmState) {
-    if st.pool.len > 4096 -% data.len { return engine.halt_with(st, types.outcome_budget_exhausted(2)); }
+    if st.pool.len > types.pool_capacity() -% data.len { return engine.halt_with(st, types.outcome_budget_exhausted(2)); }
     iterate i up_to 64 carrying pool: types.ValuePool = st.pool {
         if i >= data.len {
             return engine.commit_slot_and_advance(st, st.frame_depth -% 1, frame, dst,

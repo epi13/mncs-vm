@@ -236,7 +236,7 @@ fn copy_pool_range(
     };
     iterate i up_to 64 carrying b: PoolBatchResult = init_b {
         if i >= count || !b.ok { return b; }
-        let elem: types.VmValue = b.pool.items[src_off +% i];
+        let elem: types.VmValue = types.pool_at(b.pool,src_off +% i);
         let pushed: types.PoolAllocResult = types.pool_push(b.pool, elem);
         next b = PoolBatchResult {
             pool: pushed.pool,
@@ -262,7 +262,7 @@ fn replace_pool_elem(
     };
     iterate i up_to 64 carrying b: PoolBatchResult = init_b {
         if i >= count || !b.ok { return b; }
-        let orig: types.VmValue = b.pool.items[src_off +% i];
+        let orig: types.VmValue = types.pool_at(b.pool,src_off +% i);
         let elem: types.VmValue = select(i == rep_idx, new_elem, orig);
         let pushed: types.PoolAllocResult = types.pool_push(b.pool, elem);
         next b = PoolBatchResult {
@@ -293,7 +293,7 @@ fn copy_into_pool_seq(
         if i >= dst_len || !b.ok { return b; }
         let in_copy: bool = i >= dst_write_at && i < dst_write_at +% copy_len;
         let src_pos: u64 = select(in_copy, src_off_pool +% src_read_at +% (i -% dst_write_at), 0);
-        let elem: types.VmValue = select(in_copy, b.pool.items[src_pos], b.pool.items[dst_off_pool +% i]);
+        let elem: types.VmValue = select(in_copy, types.pool_at(b.pool,src_pos), types.pool_at(b.pool,dst_off_pool +% i));
         let pushed: types.PoolAllocResult = types.pool_push(b.pool, elem);
         next b = PoolBatchResult {
             pool: pushed.pool,
@@ -452,7 +452,7 @@ fn exec_instruction(prog: bc.VmProgram, st: VmState, top_idx: u64, frame: VmFram
         if idx_v.scalar >= seq.pool_len {
             return halt_with(st, types.outcome_program_failure(141));
         }
-        let elem: types.VmValue = st.pool.items[seq.pool_offset +% idx_v.scalar];
+        let elem: types.VmValue = types.pool_at(st.pool,seq.pool_offset +% idx_v.scalar);
         return commit_slot_and_advance(st, top_idx, frame, inst.dst, elem, st.pool);
     }
 
@@ -491,7 +491,7 @@ fn exec_instruction(prog: bc.VmProgram, st: VmState, top_idx: u64, frame: VmFram
         if rec.kind != 5 || inst.aux >= rec.pool_len {
             return halt_with(st, types.outcome_trap(306));
         }
-        let fld: types.VmValue = st.pool.items[rec.pool_offset +% inst.aux];
+        let fld: types.VmValue = types.pool_at(st.pool,rec.pool_offset +% inst.aux);
         return commit_slot_and_advance(st, top_idx, frame, inst.dst, fld, st.pool);
     }
 
@@ -517,7 +517,7 @@ fn exec_instruction(prog: bc.VmProgram, st: VmState, top_idx: u64, frame: VmFram
         if fin.kind != 6 { return halt_with(st, types.outcome_trap(307)); }
         if fin.aux != inst.aux { return halt_with(st, types.outcome_program_failure(144)); }
         if inst.aux2 >= fin.pool_len { return halt_with(st, types.outcome_trap(308)); }
-        let fld: types.VmValue = st.pool.items[fin.pool_offset +% inst.aux2];
+        let fld: types.VmValue = types.pool_at(st.pool,fin.pool_offset +% inst.aux2);
         return commit_slot_and_advance(st, top_idx, frame, inst.dst, fld, st.pool);
     }
 

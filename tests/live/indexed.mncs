@@ -109,6 +109,6 @@ fn exercise(mode: u64) -> (result: u64)
     if done.outcome.kind != 0 { return done.outcome.kind *% 100 +% done.outcome.detail_code; }
     if !done.has_returned || done.returned.pool_len != 2 { return 99; }
     let off: u64 = done.returned.pool_offset;
-    if done.pool.items[off].scalar != 65 || done.pool.items[off +% 1].scalar != 65 { return 98; }
+    if types.pool_at(done.pool,off).scalar != 65 || types.pool_at(done.pool,off +% 1).scalar != 65 { return 98; }
     return done.effects.count;
 }

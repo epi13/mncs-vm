@@ -27,11 +27,11 @@ fn exercise(image: [byte; up_to 4096], pin: [byte;32], mode: u64) -> (result: [u
     if !done.has_returned || done.returned.kind != 5 { return [901]; }
     let off: u64 = done.returned.pool_offset;
     if mode == 4 {
-        if done.returned.pool_len != 9 || done.pool.items[off+1].scalar != 1 || done.pool.items[off].scalar != 0 { return [902]; }
-        let page: values.Page = values.page(done.pool,done.pool.items[off+4],0);
+        if done.returned.pool_len != 9 || types.pool_at(done.pool,off+1).scalar != 1 || types.pool_at(done.pool,off).scalar != 0 { return [902]; }
+        let page: values.Page = values.page(done.pool,types.pool_at(done.pool,off+4),0);
         if !page.valid || page.more || page.data != [77,78,0,255,10] { return [903]; }
-        return [0,done.usage.effects,page.cursor,done.pool.items[off+2].scalar];
+        return [0,done.usage.effects,page.cursor,types.pool_at(done.pool,off+2).scalar];
     }
-    if done.returned.pool_len != 36 || done.pool.items[off+31].scalar != 1 || done.pool.items[off+32].scalar != 1 { return [904]; }
-    return [0,done.usage.effects,done.effects.count,done.pool.items[off].aux];
+    if done.returned.pool_len != 36 || types.pool_at(done.pool,off+31).scalar != 1 || types.pool_at(done.pool,off+32).scalar != 1 { return [904]; }
+    return [0,done.usage.effects,done.effects.count,types.pool_at(done.pool,off).aux];
 }

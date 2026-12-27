@@ -41,9 +41,9 @@ record VmValue {
 }
 
 // Flat value arena for composite fields and sequence/view elements.
-// Bounded at 4096 entries per pool (matching Gen-10 sequence capacity).
+// Three banks fit four pairs of 1024-byte captures plus 4096 working cells.
 record ValuePool {
-    items: [VmValue; 4096],
+    banks: [[VmValue; 4096];3],
     len: u64
 }
 
@@ -164,17 +164,29 @@ fn view_value(elem_kind: u64, max_len: u64, pool_offset: u64, live_len: u64, tot
 
 fn pool_init() -> (result: ValuePool) {
     let u: VmValue = unit_value();
-    return ValuePool { items: [u; 4096], len: 0 };
+    return ValuePool { banks: [[u;4096];3], len: 0 };
+}
+
+fn pool_capacity() -> (result: u64) { return 12288; }
+
+fn pool_at(p: ValuePool, i: u64) -> (result: VmValue) {
+    return p.banks[i >> 12][i & 4095];
+}
+
+fn pool_write(p: ValuePool, i: u64, val: VmValue) -> (result: ValuePool) {
+    let bank: u64 = i >> 12;
+    let row: [VmValue;4096] = replace(p.banks[bank],i & 4095,val);
+    return ValuePool { ..p, banks: replace(p.banks,bank,row) };
 }
 
 fn pool_push(pool: ValuePool, val: VmValue) -> (result: PoolAllocResult) {
-    if pool.len >= 4096 {
+    if pool.len >= pool_capacity() {
         return PoolAllocResult { pool: pool, offset: 0, ok: false };
     }
     let idx: u64 = pool.len;
-    let next_items: [VmValue; 4096] = replace(pool.items, idx, val);
+    let written: ValuePool = pool_write(pool,idx,val);
     return PoolAllocResult {
-        pool: ValuePool { items: next_items, len: idx +% 1 },
+        pool: ValuePool { ..written, len: idx +% 1 },
         offset: idx,
         ok: true
     };

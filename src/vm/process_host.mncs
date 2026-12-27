@@ -80,7 +80,7 @@ fn observed(c: Child, r: proc.ProcessObservation) -> (result: Child) {
 fn report(o: Owner, index: u64, c: Child, inst: bc.InstrDef, r: proc.ProcessObservation) -> (result: Owner) {
     let obs: args.Span = values.observation(o.vm.pool,r,c.stdout,c.stderr);
     let updated: Owner = save(o,index,observed(c,r));
-    if !obs.ok && o.vm.pool.len <= 4060 { return refuse(updated,inst,true); }
+    if !obs.ok && o.vm.pool.len <= types.pool_capacity() - 36 { return refuse(updated,inst,true); }
     return commit(updated,inst,obs);
 }
 
@@ -104,7 +104,7 @@ fn invoke(o: Owner, inst: bc.InstrDef, arg: types.VmValue, binding: Binding) -> 
         let stdout: values.Capture = values.capture(pool.len,launch.request.stdout_limit);
         let stderr: values.Capture = values.capture(pool.len + stdout.limit,launch.request.stderr_limit);
         let end: u64 = stderr.base + stderr.limit;
-        if end + 39 > 4096 { return halt(o,types.outcome_budget_exhausted(2)); }
+        if end + 39 > types.pool_capacity() { return halt(o,types.outcome_budget_exhausted(2)); }
         let reserved: types.ValuePool = types.ValuePool { ..pool, len: end };
         let start: proc.ProcessStartResult = proc.start(launch.request);
         let child: Child = Child { terminal: false, stdout: stdout, stderr: stderr, active: start.has_handle, handle: start.handle, generation: o.generation + 1, cancelled: false };

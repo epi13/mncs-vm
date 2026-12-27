@@ -24,12 +24,12 @@ test process_result_fields_and_pool_limit() -> (result: TestResult) {
         timed_out: false, stdout: [65], stderr: [66], stdout_truncated: false, stderr_truncated: true, duration_ms: 40 };
     let empty: types.ValuePool = types.pool_init();
     let out: args.Span = values.completed(empty,r);
-    let full: args.Span = values.completed(types.ValuePool { ..empty, len: 4095 },r);
+    let full: args.Span = values.completed(types.ValuePool { ..empty, len: types.pool_capacity() - 1 },r);
     let start: u64 = out.value.pool_offset;
     return from_assertion(equals_bool(true,out.ok && !full.ok && out.value.pool_len == 9
-        && out.pool.items[start].signed && out.pool.items[start].scalar == 17
-        && out.pool.items[start+4].pool_offset == 0 && out.pool.items[start+5].pool_offset == 1
-        && out.pool.items[start+7].scalar == 1 && out.pool.items[start+8].scalar == 40,20902));
+        && types.pool_at(out.pool,start).signed && types.pool_at(out.pool,start).scalar == 17
+        && types.pool_at(out.pool,start+4).pool_offset == 0 && types.pool_at(out.pool,start+5).pool_offset == 1
+        && types.pool_at(out.pool,start+7).scalar == 1 && types.pool_at(out.pool,start+8).scalar == 40,20902));
 }
 
 test cumulative_output_is_append_only() -> (result: TestResult) {
@@ -45,7 +45,7 @@ test cumulative_output_is_append_only() -> (result: TestResult) {
     let shorter: args.Span = values.extend(a.pool,next_view,[]);
     let longer: args.Span = values.extend(a.pool,next_view,[65,1,2,3]);
     return from_assertion(equals_bool(true,a.ok && b.ok && err.ok && err.pool.len == 6
-        && early.data == [65] && late.data == [65,0,255] && err.pool.items[4].scalar == 66
+        && early.data == [65] && late.data == [65,0,255] && types.pool_at(err.pool,4).scalar == 66
         && !changed.ok && !shorter.ok && !longer.ok,20903));
 }
 
@@ -67,4 +67,16 @@ test pages_and_ordered_chunks() -> (result: TestResult) {
     return from_assertion(equals_bool(true,a.valid && a.more && a.cursor == 256 && b.valid && !b.more
         && b.data == [0,255] && end.valid && end.data.len == 0 && !past.valid
         && pieces.data[0] == [0,255] && pieces.data[1].len == 258 && !wrong.valid && !foreign.valid,20905));
+}
+
+test independent_capture_banks() -> (result: TestResult) {
+    let p: types.ValuePool = types.ValuePool { ..types.pool_init(), len: 12288 };
+    let a: args.Span = values.extend(p,values.capture(4095,2),[65,66]);
+    let b: args.Span = values.extend(a.pool,values.capture(8191,2),[0,255]);
+    let end: args.Span = values.extend(b.pool,values.capture(12287,1),[77]);
+    let excess: args.Span = values.extend(end.pool,values.capture(12287,2),[1]);
+    return from_assertion(equals_bool(true,a.ok && b.ok && end.ok && !excess.ok
+        && values.text(end.pool,a.value).data == [65,66]
+        && values.text(end.pool,b.value).data == [0,255]
+        && types.pool_at(end.pool,12287).scalar == 77,20906));
 }
