@@ -186,3 +186,12 @@ test aggregates_sequences_and_bounded_loop() -> (result: TestResult) {
         20204
     ));
 }
+
+test short_callable_table_cannot_bypass_structure_checks() -> (result: TestResult) {
+    let p: bc.VmProgram = build_add3_program();
+    let f: bc.FunctionDef = bc.FunctionDef { ..p.functions[1], slot_count: 257 };
+    let b: bc.BlockDef = bc.BlockDef { ..p.blocks[1], instr_start: p.instr_count };
+    let first: bc.VerifyResult = bc.verify_program(bc.VmProgram { ..p, functions: replace(p.functions,1,f) });
+    let second: bc.VerifyResult = bc.verify_program(bc.VmProgram { ..p, blocks: replace(p.blocks,1,b) });
+    return from_assertion(equals_bool(true,!first.ok && first.detail_code == 8 && !second.ok && second.detail_code == 10,20810));
+}

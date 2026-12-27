@@ -56,3 +56,39 @@ fn read(image: [byte; up_to 4096], pin: [byte;32], name: [byte; up_to 64]) -> (r
     let result_bytes: fs.Operand = fs.operand(done.pool,done.returned,true);
     return result_bytes.data;
 }
+
+// Exercise the actual Platform receipts across independent VM launches.
+// Mode 0 replaces an existing file, 1 appends, 2 recovers four-byte records.
+fn durable(image: [byte; up_to 4096], pin: [byte;32], name: [byte; up_to 64],
+           content: [byte; up_to 64], mode: u64, previous: u64) -> (result: [u64; up_to 8])
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let dec: loader.DecodeResult = loader.decode_bytecode(image);
+    if !dec.ok || dec.program.artifact_digest != pin || mode > 2 { return [901,dec.status]; }
+    let p: bc.VmProgram = bc.VmProgram { ..dec.program, required_caps: replace(dec.program.required_caps,0,7), required_cap_count: 1 };
+    let a: args.Span = args.bytes(types.pool_init(),name,64);
+    let b: args.Span = args.bytes(a.pool,content,64);
+    let tmp: args.Span = args.bytes(b.pool,[115,116,97,103,101],64);
+    if !a.ok || !b.ok || !tmp.ok { return [902]; }
+    let change: [types.VmValue; up_to 16] = [a.value,tmp.value,b.value,types.int_value(64,false,previous),types.bool_value(true)];
+    let append: [types.VmValue; up_to 16] = [a.value,b.value];
+    let recover: [types.VmValue; up_to 16] = [a.value,types.int_value(64,false,77),types.int_value(64,false,78),types.int_value(64,false,4)];
+    let req: session.CallRequest = session.CallRequest { mode: 0, target_hash: 42, type_args_hash: 0,
+        args: select(mode == 0,change,select(mode == 1,append,recover)), has_envelope_override: false, envelope_override: types.default_envelope() };
+    let none: [bool;32] = [false;32];
+    let base: [bool;32] = replace(replace(replace(none,0,true),3,true),23,true);
+    let read_ops: [bool;32] = replace(replace(replace(base,24,true),30,true),31,true);
+    let write_ops: [bool;32] = replace(replace(read_ops,14,true),15,true);
+    let allowed: [bool;32] = select(mode == 2,read_ops,select(mode == 1,replace(write_ops,19,true),replace(replace(write_ops,16,true),17,true)));
+    let binding: fs.Binding = fs.Binding { digest: pin, capability_id: 7, allowed: allowed };
+    let done: engine.VmState = fs.run_with_pool(p,req,cap.cap_env_grant(cap.cap_env_empty(),7),binding,tmp.pool);
+    if done.outcome.kind != 0 { return [900,done.outcome.kind,done.outcome.code,done.effects.count]; }
+    if !done.has_returned || done.returned.kind != 5 || done.returned.pool_len != 7 { return [903]; }
+    let i: u64 = done.returned.pool_offset;
+    return [done.pool.items[i].scalar, done.pool.items[i+1].scalar, done.pool.items[i+2].scalar,
+        done.pool.items[i+3].scalar, done.pool.items[i+4].scalar, done.pool.items[i+5].scalar,
+        done.pool.items[i+6].scalar, done.effects.count];
+}

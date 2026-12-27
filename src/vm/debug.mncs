@@ -190,7 +190,7 @@ fn debug_terminate(sess: DebugSession, reason_code: u64) -> (result: DebugSessio
 
 // Inspect a live slot in a specific frame (0 = bottom/entry frame).
 fn inspect_slot(sess: DebugSession, frame_idx: u64, slot: u64) -> (result: SlotInspection) {
-    if frame_idx >= sess.vm.frame_depth || slot >= 64 {
+    if frame_idx >= sess.vm.frame_depth || slot >= 256 {
         return SlotInspection { valid: false, live: false, value: types.unit_value() };
     }
     let f: engine.VmFrame = sess.vm.frames[frame_idx];

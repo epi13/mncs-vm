@@ -107,3 +107,39 @@ success from exit code alone. Modes 1–8 exercise normal cleanup, grant and
 budget refusals, step exhaustion and conditional observation. The
 observation variant adds one standard observe call before cancellation.
 See evidence/gen10-consumer-images.json for outcomes and exact digests.
+
+### Compact durable images
+
+Bit 15 at offset 44 selects compact instruction rows. Older loaders reject
+this count. The digest covers the bit. The bounded profile accepts up to
+128 instructions, 256 slots and 4096 bytes. Each compact row starts with
+eight bytes for opcode, destination, three inputs, intent, operation and
+argument count. Five little-endian u16 words hold the two auxiliaries,
+argument offset, type and immediate. The VM validates table bounds before
+execution. Callable, function and block checks run in separate passes.
+
+The durable entry in tests/live/consumer.mncs takes image, pin, filename,
+content, mode and previous size. Use a disposable root with no stage file.
+Mode 0 replaces an existing file using stage as the temporary name. Mode 1
+creates or appends. Mode 2 verifies four-byte records starting with MN.
+The return contains the seven Platform fields followed by the effect count.
+
+### Process capture and early cleanup
+
+The owner reserves the two requested byte ranges before starting a child.
+Each cumulative provider snapshot must preserve the previous prefix. Only
+new bytes are stored. Earlier sequence views keep their original lengths.
+Each observation still needs 36 record cells. Capture remains limited to
+1024 bytes per stream. There is no paging or subscription beyond the
+provider snapshot. A reaped launcher with confirmed cleanup needs only
+the final reap on interruption. An active child retains cancellation and
+reap credits.
+
+Modes 9 and 10 use the Platform start_cancel_reap body adapted to observe
+four times instead of cancelling. Mode 9 verifies 900 letters and LF,
+cleanup and the terminal status. Return 6 denotes Exited and 909 denotes
+Unknown with the same complete bytes and exit code zero. Mode 10 interrupts
+after launch. A confirmed terminal child needs two effects in total.
+See evidence/gen10-journal.json. The archived provider sets Unknown when
+it misses the transient unit before it can establish readiness. Never
+derive success from the launcher code alone or retry an effectful command.

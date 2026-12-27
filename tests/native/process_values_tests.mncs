@@ -31,3 +31,20 @@ test process_result_fields_and_pool_limit() -> (result: TestResult) {
         && out.pool.items[start+4].pool_offset == 0 && out.pool.items[start+5].pool_offset == 1
         && out.pool.items[start+7].scalar == 1 && out.pool.items[start+8].scalar == 40,20902));
 }
+
+test cumulative_output_is_append_only() -> (result: TestResult) {
+    let p: types.ValuePool = types.ValuePool { ..types.pool_init(), len: 6 };
+    let c: values.Capture = values.capture(1,3);
+    let a: args.Span = values.extend(p,c,[65]);
+    let next_view: values.Capture = values.Capture { ..c, seen: 1 };
+    let b: args.Span = values.extend(a.pool,next_view,[65,0,255]);
+    let err: args.Span = values.extend(b.pool,values.capture(4,2),[66,67]);
+    let early: values.Text = values.text(err.pool,a.value);
+    let late: values.Text = values.text(err.pool,b.value);
+    let changed: args.Span = values.extend(a.pool,next_view,[66,0]);
+    let shorter: args.Span = values.extend(a.pool,next_view,[]);
+    let longer: args.Span = values.extend(a.pool,next_view,[65,1,2,3]);
+    return from_assertion(equals_bool(true,a.ok && b.ok && err.ok && err.pool.len == 6
+        && early.data == [65] && late.data == [65,0,255] && err.pool.items[4].scalar == 66
+        && !changed.ok && !shorter.ok && !longer.ok,20903));
+}

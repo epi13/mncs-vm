@@ -155,3 +155,42 @@ test refuse_missing_iteration_header() -> (result: TestResult) {
     let dec: loader.DecodeResult = loader.decode_bytecode(image[0..160]);
     return from_assertion(equals_bool(true, !dec.ok, 20505));
 }
+
+// A compact row at the very end of the input catches accidental wide
+// reads. Fetch a constant into slot 255, with no callable table.
+fn compact_fixture(count: u64, slots: u64, argc: u64) -> (result: [byte; up_to 4096]) {
+    let a: [byte;160] = put_u16(put_u16(build_alpine_page_budget_image(),44,32768+count),48,0);
+    let b: [byte;160] = put_u16(put_u16(a,56,slots),76,511);
+    let z: [byte;18] = [0;18];
+    let c: [byte;160] = put_u16(copy_span(b,90,z,0,18),90,65281);
+    let d: [byte;160] = put_u16(put_u16(put_u16(c,96,argc*256),104,1027),106,65535);
+    let digest: [byte;32] = dag.compute_artifact_digest(d[40..108]);
+    let sealed: [byte;160] = copy_span(d,8,digest,0,32);
+    return sealed[0..108];
+}
+
+test compact_last_row_and_slot() -> (result: TestResult) {
+    let d: loader.DecodeResult = loader.decode_bytecode(compact_fixture(1,256,0));
+    return from_assertion(equals_bool(true,d.ok && d.program.instrs[0].dst == 255
+        && d.program.instrs[0].imm_u64 == 65535 && d.program.instrs[0].result_ty.bits == 64,20506));
+}
+
+test compact_refuses_instruction_limit() -> (result: TestResult) {
+    let d: loader.DecodeResult = loader.decode_bytecode(compact_fixture(129,256,0));
+    return from_assertion(equals_bool(true,!d.ok, 20507));
+}
+
+test compact_refuses_slot_limit() -> (result: TestResult) {
+    let d: loader.DecodeResult = loader.decode_bytecode(compact_fixture(1,257,0));
+    return from_assertion(equals_bool(true,!d.ok, 20508));
+}
+
+test compact_refuses_missing_argument() -> (result: TestResult) {
+    let d: loader.DecodeResult = loader.decode_bytecode(compact_fixture(1,256,1));
+    return from_assertion(equals_bool(true,!d.ok, 20509));
+}
+
+test compact_refuses_truncated_table() -> (result: TestResult) {
+    let d: loader.DecodeResult = loader.decode_bytecode(compact_fixture(2,256,0));
+    return from_assertion(equals_bool(true,!d.ok, 20510));
+}

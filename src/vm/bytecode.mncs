@@ -215,10 +215,10 @@ fn program_init() -> (result: VmProgram) {
 
 fn verify_block(prog: VmProgram, blk_idx: u64, slot_count: u64) -> (result: VerifyResult) {
     let blk: BlockDef = prog.blocks[blk_idx];
-    if blk.instr_start +% blk.instr_count > prog.instr_count {
+    if blk.instr_start > prog.instr_count || blk.instr_count > prog.instr_count -% blk.instr_start {
         return VerifyResult { ok: false, status: 1, detail_code: 10 };
     }
-    if blk.param_slot_start +% blk.param_count > slot_count {
+    if blk.param_slot_start > slot_count || blk.param_count > slot_count -% blk.param_slot_start {
         return VerifyResult { ok: false, status: 1, detail_code: 11 };
     }
     if blk.term_kind > 3 {
@@ -258,7 +258,16 @@ fn verify_program(prog: VmProgram) -> (result: VerifyResult) {
         return VerifyResult { ok: false, status: 1, detail_code: 6 };
     }
 
-    // Verify callables resolve to valid functions.
+    // An early return from an iterate exits the whole function. Keep the
+    // three passes separate so a short callable table cannot skip the rest.
+    let calls: VerifyResult = verify_callables(prog);
+    if !calls.ok { return calls; }
+    let funcs: VerifyResult = verify_functions(prog);
+    if !funcs.ok { return funcs; }
+    return verify_blocks(prog);
+}
+
+fn verify_callables(prog: VmProgram) -> (result: VerifyResult) {
     iterate ci up_to 32 carrying c_res: VerifyResult = VerifyResult { ok: true, status: 0, detail_code: 0 } {
         if ci >= prog.callable_count || !c_res.ok { return c_res; }
         let c: CallableDef = prog.callables[ci];
@@ -269,16 +278,18 @@ fn verify_program(prog: VmProgram) -> (result: VerifyResult) {
             detail_code: select(bad, 7, 0)
         };
     }
-    if !c_res.ok { return c_res; }
+    return c_res;
+}
 
-    // Verify functions and their entry blocks.
+fn verify_functions(prog: VmProgram) -> (result: VerifyResult) {
     iterate fi up_to 32 carrying f_res: VerifyResult = VerifyResult { ok: true, status: 0, detail_code: 0 } {
         if fi >= prog.function_count || !f_res.ok { return f_res; }
         let f: FunctionDef = prog.functions[fi];
         let bad_entry: bool = f.entry_block >= prog.block_count
-            || f.block_start +% f.block_count > prog.block_count
+            || f.block_start > prog.block_count || f.block_count > prog.block_count -% f.block_start
+            || f.entry_block < f.block_start || f.entry_block -% f.block_start >= f.block_count
             || f.iter_start > prog.iter_count || f.iter_count > prog.iter_count -% f.iter_start
-            || f.slot_count > 64
+            || f.slot_count > 256
             || f.param_count > f.slot_count;
         next f_res = VerifyResult {
             ok: !bad_entry,
@@ -286,12 +297,13 @@ fn verify_program(prog: VmProgram) -> (result: VerifyResult) {
             detail_code: select(bad_entry, 8, 0)
         };
     }
-    if !f_res.ok { return f_res; }
+    return f_res;
+}
 
-    // Verify blocks.
+fn verify_blocks(prog: VmProgram) -> (result: VerifyResult) {
     iterate bi up_to 128 carrying b_res: VerifyResult = VerifyResult { ok: true, status: 0, detail_code: 0 } {
         if bi >= prog.block_count || !b_res.ok { return b_res; }
-        next b_res = verify_block(prog, bi, 64);
+        next b_res = verify_block(prog, bi, 256);
     }
     return b_res;
 }

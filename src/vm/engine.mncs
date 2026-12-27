@@ -24,8 +24,8 @@ record VmFrame {
     ip: u64,
     return_dst: u64,
     seq: u64,
-    slots: [types.VmValue; 64],
-    slot_live: [bool; 64],
+    slots: [types.VmValue; 256],
+    slot_live: [bool; 256],
     iter_counts: [u64; 32]
 }
 
@@ -53,8 +53,8 @@ fn blank_frame() -> (result: VmFrame) {
         ip: 0,
         return_dst: 0,
         seq: 0,
-        slots: [u; 64],
-        slot_live: [false; 64],
+        slots: [u; 256],
+        slot_live: [false; 256],
         iter_counts: [0; 32]
     };
 }
@@ -66,7 +66,7 @@ fn frame_write_slot(
     slot: u64,
     val: types.VmValue
 ) -> (result: FrameWriteResult) {
-    if slot >= 64 {
+    if slot >= 256 {
         return FrameWriteResult {
             frame: frame,
             usage: usage,
@@ -107,7 +107,7 @@ record FrameWriteResult {
 }
 
 fn frame_release_all(frame: VmFrame, usage: types.ResourceUsage) -> (result: types.ResourceUsage) {
-    iterate s up_to 64 carrying u: types.ResourceUsage = usage {
+    iterate s up_to 256 carrying u: types.ResourceUsage = usage {
         let cells: u64 = select(frame.slot_live[s], frame.slots[s].cells, 0);
         next u = types.release_cells(u, cells);
     }
@@ -212,13 +212,13 @@ fn push_arg_slots_to_pool(
     iterate i up_to 64 carrying b: PoolBatchResult = init_b {
         if i >= arg_count || !b.ok { return b; }
         let slot: u64 = prog.arg_slots[arg_start +% i];
-        let v: types.VmValue = frame.slots[select(slot < 64, slot, 0)];
+        let v: types.VmValue = frame.slots[select(slot < 256, slot, 0)];
         let pushed: types.PoolAllocResult = types.pool_push(b.pool, v);
         next b = PoolBatchResult {
             pool: pushed.pool,
             offset: start_off,
             total_cells: b.total_cells +% v.cells,
-            ok: pushed.ok && slot < 64
+            ok: pushed.ok && slot < 256
         };
     }
     return b;
@@ -706,7 +706,7 @@ fn copy_call_args(
     iterate i up_to 16 carrying r: FrameWriteResult = init_r {
         if i >= arg_count || !r.ok { return r; }
         let src_slot: u64 = prog.arg_slots[arg_start +% i];
-        let val: types.VmValue = caller.slots[select(src_slot < 64, src_slot, 0)];
+        let val: types.VmValue = caller.slots[select(src_slot < 256, src_slot, 0)];
         next r = frame_write_slot(r.frame, r.usage, env, param_base +% i, val);
     }
     return r;
@@ -725,7 +725,7 @@ fn snapshot_branch_args(prog: bc.VmProgram, frame: VmFrame, arg_start: u64, arg_
     iterate i up_to 16 carrying s: ArgSnapshot = init_s {
         if i >= arg_count { return s; }
         let slot: u64 = prog.arg_slots[arg_start +% i];
-        let val: types.VmValue = frame.slots[select(slot < 64, slot, 0)];
+        let val: types.VmValue = frame.slots[select(slot < 256, slot, 0)];
         next s = ArgSnapshot { ..s, vals: replace(s.vals, i, val) };
     }
     return s;

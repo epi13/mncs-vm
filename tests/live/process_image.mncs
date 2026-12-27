@@ -10,6 +10,8 @@ use mncs.vm.authority.v1 as cap;
 // operation, or interrupt after launch to exercise owner cleanup.
 // Mode 6 denies observation after start. Modes 7 and 8 provide exactly
 // three effects with and without an additional observation instruction.
+// Mode 9 reads the cumulative output of four observations and one reap.
+// Mode 10 cuts the execution short after observing an already exited child.
 fn exercise(image: [byte; up_to 4096], pin: [byte;32], mode: u64) -> (result: u64)
     capability process_capability
     effect process_run authorized_by process_capability
@@ -19,16 +21,31 @@ fn exercise(image: [byte; up_to 4096], pin: [byte;32], mode: u64) -> (result: u6
     let binding: host.Binding = host.Binding { digest: pin, allowed: replace(all,4,mode != 4) };
     let caps: cap.CapabilityEnv = cap.cap_env_grant(cap.cap_env_empty(),select(mode == 2,9,8));
     let env: types.ResourceEnvelope = types.ResourceEnvelope { ..types.default_envelope(),
-        effects_limit: select(mode == 3,2,select(mode >= 7,3,8)), steps_limit: select(mode == 5,22,1000) };
+        effects_limit: select(mode == 3,2,select(mode == 7 || mode == 8,3,8)), steps_limit: select(mode == 5 || mode == 10,22,1000) };
     let sleep: [byte; up_to 1024] = [47,117,115,114,47,98,105,110,47,115,108,101,101,112];
     let echo: [byte; up_to 1024] = [47,117,115,114,47,98,105,110,47,101,99,104,111];
     let msg: [byte; up_to 1024] = [97,98,99];
     let seconds: [byte; up_to 1024] = [50];
-    let done: engine.VmState = host.run(image,binding,caps,select(mode == 0,echo,sleep),
-        select(mode == 0,msg,seconds),[47,116,109,112],3000,env);
+    let bulk: [byte; up_to 1024] = [97;900];
+    let done: engine.VmState = host.run(image,binding,caps,select(mode == 0 || mode >= 9,echo,sleep),
+        select(mode >= 9,bulk,select(mode == 0,msg,seconds)),[47,116,109,112],3000,env);
     if done.outcome.kind != 0 { return 10000 * done.outcome.kind + done.outcome.code * 10 + done.usage.effects; }
     if !done.has_returned || done.returned.kind != 5 { return 901; }
     let off: u64 = done.returned.pool_offset;
+    if mode == 9 {
+        if done.returned.pool_len != 36 || done.pool.items[off+1].scalar != 0
+            || done.pool.items[off+2].scalar != 1 || done.pool.items[off+31].scalar != 1
+            || done.pool.items[off+32].scalar != 1 || done.pool.items[off+33].scalar != 1 { return 906; }
+        let data: types.VmValue = done.pool.items[off+4];
+        if data.pool_len != 901 || done.pool.items[data.pool_offset+900].scalar != 10 { return 907; }
+        iterate i up_to 900 carrying good: bool = true {
+            next good = good && done.pool.items[data.pool_offset+i].scalar == 97;
+        }
+        if !good { return 908; }
+        if done.pool.items[off].aux == 7 && done.pool.items[off+3].scalar == 0 { return 909; }
+        if done.pool.items[off].aux != 1 || done.pool.items[off+3].scalar != 1 { return 910; }
+        return done.effects.count;
+    }
     if mode == 0 {
         if done.returned.pool_len != 9 || done.pool.items[off].scalar != 0 || done.pool.items[off+1].scalar != 1 { return 902; }
         let stdout: types.VmValue = done.pool.items[off+4];

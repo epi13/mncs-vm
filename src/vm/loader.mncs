@@ -15,7 +15,8 @@ mncs 0.19;
 //   Followed by fixed-width packed records in this order
 //     FunctionDef: 14 bytes (7 x u16)
 //     BlockDef:    24 bytes (12 x u16)
-//     InstrDef: 32 bytes (12 x u16 followed by imm_u64)
+//     InstrDef: 32 bytes (12 x u16 followed by imm_u64) or 18 bytes
+//       with bit 15 of instr_count set (8 x u8 and 5 x u16)
 //     ArgSlot:     2 bytes (u16)
 //     CallableDef: 24 bytes (name_hash: u64, fn_id_hash: u64, fn_index: u16, flags: u16, pad: u32)
 //     IterRegionDef: 8 bytes (global header, activation limit, parent index, has_parent)
@@ -123,40 +124,61 @@ fn decode_blocks(
     return p;
 }
 
+// Bit 15 of the authenticated instruction count selects 18-byte rows.
+// Keep the legacy read separate so a short final row never reads 32 bytes.
+fn instruction(buf: [byte; up_to 4096], base: u64, compact: bool) -> (result: bc.InstrDef) {
+    let bi: bc.InstrDef = bc.blank_instr();
+    if compact {
+        let ty: u64 = read_u16_le(buf,base +% 14);
+        let v: u64 = read_u16_le(buf,base +% 16);
+        return bc.InstrDef { ..bi,
+            opcode: buf[base] as u64, dst: buf[base+%1] as u64,
+            src0: buf[base+%2] as u64, src1: buf[base+%3] as u64,
+            src2: buf[base+%4] as u64, intent: buf[base+%5] as u64,
+            op_code: buf[base+%6] as u64, arg_count: buf[base+%7] as u64,
+            aux: read_u16_le(buf,base+%8), aux2: read_u16_le(buf,base+%10),
+            arg_start: read_u16_le(buf,base+%12), imm_u64: v, imm_bool: v != 0,
+            result_ty: types.VmType { kind: ty & 15, bits: (ty >> 4) & 127,
+                signed: (ty & 2048) != 0, bound_kind: 0, bound_len: 0, schema_id: 0 }
+        };
+    }
+    let ty_kind: u64 = read_u16_le(buf, base +% 22) & 15;
+    let ty_bits: u64 = (read_u16_le(buf, base +% 22) >> 4) & 127;
+    let ty_signed: bool = (read_u16_le(buf, base +% 22) & 2048) != 0;
+    let imm: u64 = read_u64_le(buf, base +% 24);
+    return bc.InstrDef {
+        ..bi,
+        opcode: read_u16_le(buf, base),
+        dst: read_u16_le(buf, base +% 2),
+        src0: read_u16_le(buf, base +% 4),
+        src1: read_u16_le(buf, base +% 6),
+        src2: read_u16_le(buf, base +% 8),
+        op_code: read_u16_le(buf, base +% 10),
+        intent: read_u16_le(buf, base +% 12),
+        aux: read_u16_le(buf, base +% 14),
+        aux2: read_u16_le(buf, base +% 16),
+        arg_start: read_u16_le(buf, base +% 18),
+        arg_count: read_u16_le(buf, base +% 20),
+        imm_u64: imm,
+        imm_bool: imm != 0,
+        result_ty: types.VmType {
+            kind: ty_kind, bits: ty_bits, signed: ty_signed,
+            bound_kind: 0, bound_len: 0, schema_id: 0
+        }
+    };
+}
+
 fn decode_instrs(
     buf: [byte; up_to 4096],
     off: u64,
     count: u64,
+    compact: bool,
     prog: bc.VmProgram
 ) -> (result: bc.VmProgram) {
-    let bi: bc.InstrDef = bc.blank_instr();
-    iterate i up_to 64 carrying p: bc.VmProgram = prog {
+    iterate i up_to 128 carrying p: bc.VmProgram = prog {
         if i >= count { return p; }
-        let base: u64 = off +% (i *% 32);
-        let ty_kind: u64 = read_u16_le(buf, base +% 22) & 15;
-        let ty_bits: u64 = (read_u16_le(buf, base +% 22) >> 4) & 127;
-        let ty_signed: bool = (read_u16_le(buf, base +% 22) & 2048) != 0;
-        let imm: u64 = read_u64_le(buf, base +% 24);
-        let inst: bc.InstrDef = bc.InstrDef {
-            ..bi,
-            opcode: read_u16_le(buf, base),
-            dst: read_u16_le(buf, base +% 2),
-            src0: read_u16_le(buf, base +% 4),
-            src1: read_u16_le(buf, base +% 6),
-            src2: read_u16_le(buf, base +% 8),
-            op_code: read_u16_le(buf, base +% 10),
-            intent: read_u16_le(buf, base +% 12),
-            aux: read_u16_le(buf, base +% 14),
-            aux2: read_u16_le(buf, base +% 16),
-            arg_start: read_u16_le(buf, base +% 18),
-            arg_count: read_u16_le(buf, base +% 20),
-            imm_u64: imm,
-            imm_bool: imm != 0,
-            result_ty: types.VmType {
-                kind: ty_kind, bits: ty_bits, signed: ty_signed,
-                bound_kind: 0, bound_len: 0, schema_id: 0
-            }
-        };
+        let base: u64 = off +% (i *% select(compact,18,32));
+        let inst: bc.InstrDef = instruction(buf,base,compact);
         next p = bc.VmProgram { ..p, instrs: replace(p.instrs, i, inst) };
     }
     return p;
@@ -210,17 +232,19 @@ fn decode_bytecode(buf: [byte; up_to 4096]) -> (result: DecodeResult) {
     }
     let fn_cnt: u64 = read_u16_le(buf, 40);
     let blk_cnt: u64 = read_u16_le(buf, 42);
-    let inst_cnt: u64 = read_u16_le(buf, 44);
+    let tag: u64 = read_u16_le(buf, 44);
+    let compact: bool = (tag & 32768) != 0;
+    let inst_cnt: u64 = tag & 32767;
     let arg_cnt: u64 = read_u16_le(buf, 46);
     let call_cnt: u64 = read_u16_le(buf, 48);
     let iter_cnt: u64 = read_u16_le(buf, 50);
-    if iter_cnt > 32 || fn_cnt == 0 || fn_cnt > 32 || blk_cnt > 64 || inst_cnt > 64 || arg_cnt > 512 || call_cnt > 32 {
+    if iter_cnt > 32 || fn_cnt == 0 || fn_cnt > 32 || blk_cnt > 64 || inst_cnt > select(compact,128,64) || arg_cnt > 512 || call_cnt > 32 {
         return DecodeResult { ok: false, status: 1, program: empty };
     }
     let fn_off: u64 = 52;
     let blk_off: u64 = fn_off +% (fn_cnt *% 14);
     let inst_off: u64 = blk_off +% (blk_cnt *% 24);
-    let arg_off: u64 = inst_off +% (inst_cnt *% 32);
+    let arg_off: u64 = inst_off +% (inst_cnt *% select(compact,18,32));
     let call_off: u64 = arg_off +% (arg_cnt *% 2);
     let iter_off: u64 = call_off +% (call_cnt *% 24);
     let total_end: u64 = iter_off +% (iter_cnt *% 8);
@@ -238,8 +262,11 @@ fn decode_bytecode(buf: [byte; up_to 4096]) -> (result: DecodeResult) {
     };
     let p2: bc.VmProgram = decode_functions(buf, fn_off, fn_cnt, p1);
     let p3: bc.VmProgram = decode_blocks(buf, blk_off, blk_cnt, p2);
-    let p4: bc.VmProgram = decode_instrs(buf, inst_off, inst_cnt, p3);
+    let p4: bc.VmProgram = decode_instrs(buf, inst_off, inst_cnt, compact, p3);
     let p5: bc.VmProgram = decode_arg_slots(buf, arg_off, arg_cnt, p4);
+    if !valid_operands(p5,select(compact,256,64)) {
+        return DecodeResult { ok: false, status: 1, program: empty };
+    }
     let p6: bc.VmProgram = decode_callables(buf, call_off, call_cnt, p5);
     iterate i up_to 32 carrying p7: bc.VmProgram = p6 {
         if i >= iter_cnt { return verified(p7); }
@@ -264,4 +291,30 @@ fn verified(p6: bc.VmProgram) -> (result: DecodeResult) {
         return DecodeResult { ok: false, status: ver.status, program: p6 };
     }
     return DecodeResult { ok: true, status: 0, program: p6 };
+}
+
+// Bound every table access before handing the decoded image to a provider.
+fn valid_operands(p: bc.VmProgram, bound: u64) -> (result: bool) {
+    iterate i up_to 512 carrying ok: bool = true {
+        if !ok || (i >= p.arg_slot_count && i >= p.block_count && i >= p.instr_count && i >= p.function_count) { return ok; }
+        next ok = operand_at(p,bound,i);
+    }
+    return ok;
+}
+
+fn operand_at(p: bc.VmProgram, bound: u64, i: u64) -> (result: bool) {
+    if i < p.function_count {
+        if p.functions[i].slot_count > bound { return false; }
+    }
+    if i < p.arg_slot_count && p.arg_slots[i] >= bound { return false; }
+    if i < p.block_count {
+        let b: bc.BlockDef = p.blocks[i];
+        if b.term_cond >= bound || b.term_arg_count > 16 || b.term_else_arg_count > 16
+            || b.param_slot_start + b.param_count > bound { return false; }
+    }
+    if i >= p.instr_count { return true; }
+    let x: bc.InstrDef = p.instrs[i];
+    return x.dst < bound && x.src0 < bound && x.src1 < bound && x.src2 < bound
+        && x.arg_start + x.arg_count <= p.arg_slot_count && x.arg_count <= 16
+        && (x.opcode != 13 || x.aux < p.function_count);
 }

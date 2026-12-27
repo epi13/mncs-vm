@@ -1,0 +1,533 @@
+{
+  "platform": "06f8f942daeedab33c81782cc86675c6f3113d23",
+  "language": "3ddafb425daafc7ac5062588414425116f8e3b76",
+  "compiler_base": "704c5041604086a38c48532759bc16041c8a4ee0",
+  "vm_base": "9c289dae151ed34465519c9166620e88d0051f28",
+  "images": {
+    "fs_durable_create": {
+      "payload": "f5967828246b6c5efecfc71d8e89a7a40577b8cc04cc42a2cd343145cba756cb",
+      "sources": [
+        [
+          "00_fs_durable.mncs",
+          "809249d91b1143dc5f270cf396df5a18e02ff59c9b9a3f33ba2b1753ad7120bf"
+        ]
+      ],
+      "tables": [
+        3,
+        18,
+        36,
+        79,
+        1,
+        1
+      ],
+      "operations": [
+        24,
+        14,
+        15,
+        31,
+        24
+      ],
+      "bytes": 1868
+    },
+    "fs_read_regular_64": {
+      "payload": "30585ece6cd1ea3ad5007266e55efed7603f3fe5e8a0a45e0765e8cd97669bbd",
+      "sources": [
+        [
+          "00_fs_durable.mncs",
+          "809249d91b1143dc5f270cf396df5a18e02ff59c9b9a3f33ba2b1753ad7120bf"
+        ]
+      ],
+      "tables": [
+        5,
+        37,
+        51,
+        105,
+        1,
+        2
+      ],
+      "operations": [
+        0,
+        3,
+        31,
+        31,
+        23,
+        30
+      ],
+      "bytes": 2892
+    },
+    "fs_durable_replace": {
+      "payload": "ddddf7ea7229402b43895cdd960f0a5b4626c9f3fcb2c75d2b3a05d169c5ec13",
+      "sources": [
+        [
+          "00_fs_durable.mncs",
+          "809249d91b1143dc5f270cf396df5a18e02ff59c9b9a3f33ba2b1753ad7120bf"
+        ]
+      ],
+      "tables": [
+        5,
+        46,
+        96,
+        276,
+        1,
+        2
+      ],
+      "operations": [
+        24,
+        0,
+        3,
+        14,
+        31,
+        17,
+        24,
+        15,
+        16,
+        15,
+        31,
+        24,
+        23,
+        30
+      ],
+      "bytes": 3546
+    },
+    "fs_durable_append_journal": {
+      "payload": "33877de9881b0bff6b0358fa46b1f8e0695b21647498aad621d0592e2b9cd0a8",
+      "sources": [
+        [
+          "00_fs_durable.mncs",
+          "809249d91b1143dc5f270cf396df5a18e02ff59c9b9a3f33ba2b1753ad7120bf"
+        ]
+      ],
+      "tables": [
+        6,
+        42,
+        90,
+        185,
+        1,
+        2
+      ],
+      "operations": [
+        24,
+        0,
+        3,
+        19,
+        15,
+        3,
+        24,
+        24,
+        14,
+        15,
+        31,
+        24,
+        23,
+        30
+      ],
+      "bytes": 3174
+    },
+    "fs_recover_journal": {
+      "payload": "6937962f3486a2faa4e7f4067a59c6969a5f16be893aa901a83197f4a7d8bbcf",
+      "sources": [
+        [
+          "00_fs_durable.mncs",
+          "809249d91b1143dc5f270cf396df5a18e02ff59c9b9a3f33ba2b1753ad7120bf"
+        ]
+      ],
+      "tables": [
+        5,
+        37,
+        98,
+        169,
+        1,
+        2
+      ],
+      "operations": [
+        24,
+        0,
+        3,
+        31,
+        31,
+        23,
+        30
+      ],
+      "bytes": 3152
+    },
+    "run_one_arg": {
+      "payload": "0c676bc4cff14c0555e03f46da78c573d9cf3fe6b104c2ef0ecd031e7823b302",
+      "sources": [
+        [
+          "00_process.mncs",
+          "6043a3aa2be1c664fa7004cc68f1d28874df261cc4834c47b89d99dbba35b4f4"
+        ],
+        [
+          "01_process_live.mncs",
+          "0b9db5f45c3e9079fd57c947845b640dcd9e67ca39f2acec42d7fe925451062d"
+        ]
+      ],
+      "tables": [
+        3,
+        6,
+        19,
+        21,
+        1,
+        0
+      ],
+      "operations": [
+        32
+      ],
+      "bytes": 912
+    },
+    "start_cancel_reap": {
+      "payload": "2943b2dd184aa08b45b26a51866a9d036c92a143de54598629d6d8c0980d697b",
+      "sources": [
+        [
+          "00_process.mncs",
+          "6043a3aa2be1c664fa7004cc68f1d28874df261cc4834c47b89d99dbba35b4f4"
+        ],
+        [
+          "01_process_live.mncs",
+          "0b9db5f45c3e9079fd57c947845b640dcd9e67ca39f2acec42d7fe925451062d"
+        ]
+      ],
+      "tables": [
+        5,
+        13,
+        28,
+        43,
+        1,
+        0
+      ],
+      "operations": [
+        33,
+        35,
+        36
+      ],
+      "bytes": 1440
+    }
+  },
+  "filesystem": {
+    "wrong": {
+      "receipt": [
+        3,
+        1036247298315998633,
+        1036247298315998633,
+        0,
+        0,
+        0,
+        0
+      ],
+      "effects": [
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_list"
+      ]
+    },
+    "replace": {
+      "receipt": [
+        0,
+        1036247298315998633,
+        3532920843373653989,
+        0,
+        4,
+        2,
+        1
+      ],
+      "effects": [
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_write",
+        "fs_read",
+        "fs_write",
+        "fs_write",
+        "fs_write",
+        "fs_read",
+        "fs_list"
+      ]
+    },
+    "append": {
+      "receipt": [
+        0,
+        9007656641052660821,
+        14719231604522261362,
+        1,
+        4,
+        1,
+        1
+      ],
+      "effects": [
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_write",
+        "fs_write",
+        "fs_read",
+        "fs_list"
+      ]
+    },
+    "append2": {
+      "receipt": [
+        0,
+        14719231604522261362,
+        1486597023109426700,
+        1,
+        4,
+        1,
+        1
+      ],
+      "effects": [
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_write",
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_write",
+        "fs_list",
+        "fs_list"
+      ]
+    },
+    "append3": {
+      "receipt": [
+        0,
+        3532920843373653989,
+        12681522029976648955,
+        1,
+        4,
+        1,
+        1
+      ],
+      "effects": [
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_write",
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_write",
+        "fs_list",
+        "fs_list"
+      ]
+    },
+    "recover": {
+      "receipt": [
+        0,
+        1486597023109426700,
+        8,
+        2,
+        0,
+        77,
+        50
+      ],
+      "effects": [
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_read",
+        "fs_read"
+      ]
+    },
+    "recover3": {
+      "receipt": [
+        0,
+        12681522029976648955,
+        12,
+        3,
+        0,
+        77,
+        51
+      ],
+      "effects": [
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_read",
+        "fs_read"
+      ]
+    },
+    "partial": {
+      "receipt": [
+        3,
+        15067053477702780763,
+        9,
+        2,
+        1,
+        77,
+        77
+      ],
+      "effects": [
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_read",
+        "fs_read"
+      ]
+    },
+    "magic": {
+      "receipt": [
+        3,
+        12064073086814927279,
+        4,
+        1,
+        0,
+        90,
+        49
+      ],
+      "effects": [
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_list",
+        "fs_read",
+        "fs_read"
+      ]
+    }
+  },
+  "process": {
+    "process0": {
+      "result": 905,
+      "effects": [
+        "process_run"
+      ],
+      "provenance": [
+        "process:exit=Some(0):stdout_sha256:edeaaff3f1774ad2888673770c6d64097e391bc362d7d6fb34982ddf0efd18cb:stderr_sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ]
+    },
+    "process1": {
+      "result": 3,
+      "effects": [
+        "process_start",
+        "process_cancel",
+        "process_reap"
+      ],
+      "provenance": [
+        "process:start:status=Running:has_handle=true:detail=",
+        "process:process_cancel:status=Cancelled:cleanup=Some(true)",
+        "process:process_reap:status=Cancelled:cleanup=Some(true)"
+      ]
+    },
+    "process3": {
+      "result": 60031,
+      "effects": [],
+      "provenance": []
+    },
+    "process5": {
+      "result": 60003,
+      "effects": [
+        "process_start",
+        "process_cancel",
+        "process_reap"
+      ],
+      "provenance": [
+        "process:start:status=Running:has_handle=true:detail=",
+        "process:process_cancel:status=Cancelled:cleanup=Some(true)",
+        "process:process_reap:status=Cancelled:cleanup=Some(true)"
+      ]
+    },
+    "process7": {
+      "result": 3,
+      "effects": [
+        "process_start",
+        "process_cancel",
+        "process_reap"
+      ],
+      "provenance": [
+        "process:start:status=Running:has_handle=true:detail=",
+        "process:process_cancel:status=Cancelled:cleanup=Some(true)",
+        "process:process_reap:status=Cancelled:cleanup=Some(true)"
+      ]
+    },
+    "process9": {
+      "result": 909,
+      "effects": [
+        "process_start",
+        "process_observe",
+        "process_observe",
+        "process_observe",
+        "process_observe",
+        "process_reap"
+      ],
+      "provenance": [
+        "process:start:status=Unknown:has_handle=true:detail=",
+        "process:process_observe:status=Unknown:cleanup=Some(true)",
+        "process:process_observe:status=Unknown:cleanup=Some(true)",
+        "process:process_observe:status=Unknown:cleanup=Some(true)",
+        "process:process_observe:status=Unknown:cleanup=Some(true)",
+        "process:process_reap:status=Unknown:cleanup=Some(true)"
+      ]
+    },
+    "process10": {
+      "result": 60002,
+      "effects": [
+        "process_start",
+        "process_reap"
+      ],
+      "provenance": [
+        "process:start:status=Exited:has_handle=true:detail=",
+        "process:process_reap:status=Exited:cleanup=Some(true)"
+      ]
+    },
+    "streamout": {
+      "result": 6,
+      "effects": [
+        "process_start",
+        "process_observe",
+        "process_observe",
+        "process_observe",
+        "process_observe",
+        "process_reap"
+      ],
+      "provenance": [
+        "process:start:status=Running:has_handle=true:detail=",
+        "process:process_observe:status=Exited:cleanup=Some(true)",
+        "process:process_observe:status=Exited:cleanup=Some(true)",
+        "process:process_observe:status=Exited:cleanup=Some(true)",
+        "process:process_observe:status=Exited:cleanup=Some(true)",
+        "process:process_reap:status=Exited:cleanup=Some(true)"
+      ]
+    }
+  },
+  "vm_tests": {
+    "debug_dag_tests.mncs": 2,
+    "engine_tests.mncs": 5,
+    "indexed_fs_tests.mncs": 2,
+    "loader_alpine_tests.mncs": 10,
+    "policy_tests.mncs": 3,
+    "process_values_tests.mncs": 3,
+    "scalar_tests.mncs": 3,
+    "session_cli_tests.mncs": 2
+  },
+  "observation_image": "3cb7a0ce7f4a947b194fd00efbd10aae045ca81e6870ac1bffaaef664ae5acbf",
+  "experimental": true,
+  "limits": [
+    "4096-byte image, 16-bit compact immediates",
+    "One active process, cumulative stdout and stderr up to 1024 bytes each",
+    "Transient Fedora units can exit before readiness is established. Unknown stays unsuccessful.",
+    "Power-loss atomicity was not tested."
+  ],
+  "compiler_binary": "90ab6efd17f3c13567ae728f2fa2eae85d9737fa6d9d7361fb47f288bdda129b"
+}
