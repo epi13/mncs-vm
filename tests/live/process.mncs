@@ -1,0 +1,23 @@
+mncs 0.19;
+module mncs.vm.live.process;
+use mncs.vm.process_session.v1 as life;
+use mncs.vm.types.v1 as types;
+use mncs.vm.authority.v1 as cap;
+use mncs.std.process.v1 as proc;
+
+fn exercise(limit: u64) -> (result: life.Receipt)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let resources: proc.ProcessResourceEnvelope = proc.ProcessResourceEnvelope {
+        memory_high_bytes: 0, memory_max_bytes: 0, swap_max_bytes: 0, has_swap_max: false, process_max: 0 };
+    let req: proc.ProcessRequest = proc.ProcessRequest {
+        program: [47,117,115,114,47,98,105,110,47,115,108,101,101,112],
+        argv: [[50]], argv_count: 1, current_dir: [47,116,109,112],
+        environment: [], environment_count: 0, resources: resources,
+        stdin: [], stdin_chunks: [], stdin_chunk_count: 0,
+        stdout_limit: 64, stderr_limit: 64, deadline_ms: 3000 };
+    let env: types.ResourceEnvelope = types.ResourceEnvelope { ..types.default_envelope(), effects_limit: limit };
+    let caps: cap.CapabilityEnv = cap.cap_env_grant(cap.cap_env_empty(), select(limit == 5, 8, 7));
+    return life.cancel_scope(req, caps, 7, env, types.usage_init());
+}

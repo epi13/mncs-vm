@@ -8,6 +8,7 @@ use mncs.vm.types.v1 as types;
 use mncs.vm.dag.v1 as dag;
 use mncs.vm.session.v1 as session;
 use mncs.vm.cli.v1 as cli;
+use mncs.vm.loader.v1 as loader;
 
 fn put_u16(buf: [byte; 160], off: u64, v: u64) -> (result: [byte; 160]) {
     let b1: [byte; 160] = replace(buf, off, (v & 255) as byte);
@@ -124,4 +125,33 @@ test alpine_bytecode_tamper_refusal() -> (result: TestResult) {
         !r_tamper.admitted && r_tamper.admission_status == 5,
         20502
     ));
+}
+
+fn iteration_image(limit: u64, header: u64) -> (result: [byte; 160]) {
+    let base: [byte; 160] = build_alpine_page_budget_image();
+    let counted: [byte; 160] = put_u16(put_u16(base, 50, 1), 64, 1);
+    let image: [byte; 160] = put_u16(put_u16(counted, 146, header), 148, limit);
+    let digest: [byte; 32] = dag.compute_artifact_digest(image[40..160]);
+    iterate j up_to 32 carrying sealed: [byte; 160] = image {
+        next sealed = replace(sealed, 8 +% j, digest[j]);
+    }
+    return sealed;
+}
+
+test restore_iteration_limit() -> (result: TestResult) {
+    let image: [byte; 160] = iteration_image(65, 0);
+    let dec: loader.DecodeResult = loader.decode_bytecode(image[0..160]);
+    return from_assertion(equals_bool(true, dec.ok && dec.program.iter_count == 1 && dec.program.iters[0].max_iterations == 65, 20503));
+}
+
+test refuse_zero_iteration_limit() -> (result: TestResult) {
+    let image: [byte; 160] = iteration_image(0, 0);
+    let dec: loader.DecodeResult = loader.decode_bytecode(image[0..160]);
+    return from_assertion(equals_bool(true, !dec.ok, 20504));
+}
+
+test refuse_missing_iteration_header() -> (result: TestResult) {
+    let image: [byte; 160] = iteration_image(65, 1);
+    let dec: loader.DecodeResult = loader.decode_bytecode(image[0..160]);
+    return from_assertion(equals_bool(true, !dec.ok, 20505));
 }

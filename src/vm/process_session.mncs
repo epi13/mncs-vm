@@ -1,0 +1,54 @@
+mncs 0.19;
+module mncs.vm.process_session.v1;
+use mncs.std.process.v1 as proc;
+use mncs.vm.types.v1 as types;
+use mncs.vm.authority.v1 as cap;
+
+// A scoped start/observe/cancel/reap transaction. No token enters or
+// leaves the call. Reserve all four effects before acquiring a child.
+record Receipt {
+    outcome: types.VmOutcome,
+    usage: types.ResourceUsage,
+    started: bool,
+    observed: bool,
+    initial_status: proc.ProcessStatus,
+    cancel_status: proc.ProcessStatus,
+    final_status: proc.ProcessStatus,
+    cancel_requested: bool,
+    reaped: bool,
+    cleanup_complete: bool
+}
+
+fn cancel_scope(request: proc.ProcessRequest, caps: cap.CapabilityEnv, id: u64,
+    env: types.ResourceEnvelope, usage: types.ResourceUsage) -> (result: Receipt)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let denied: Receipt = Receipt { outcome: types.outcome_capability_denied(id, 33), usage: usage,
+        started: false, observed: false, initial_status: proc.ProcessStatus.Unknown,
+        cancel_status: proc.ProcessStatus.Unknown, final_status: proc.ProcessStatus.Unknown, cancel_requested: false, reaped: false, cleanup_complete: false };
+    if caps.granted_count > 16 || !cap.cap_is_granted(caps, id) { return denied; }
+    if request.deadline_ms == 0 || request.argv_count != request.argv.len
+        || request.environment_count != request.environment.len || request.stdin_chunk_count != request.stdin_chunks.len {
+        return Receipt { ..denied, outcome: types.outcome_invalid_request(51) };
+    }
+    if usage.effects > env.effects_limit || env.effects_limit -% usage.effects < 4 {
+        return Receipt { ..denied, outcome: types.outcome_budget_exhausted(3) };
+    }
+    let start: proc.ProcessStartResult = proc.start(request);
+    let first: types.MeterResult = types.charge_effect(usage, env);
+    if !start.has_handle {
+        return Receipt { ..denied, usage: first.usage, initial_status: start.observation.status, outcome: types.outcome_provider_failure(id, 52) };
+    }
+    let observed: proc.ProcessObservation = proc.observe(start.handle);
+    let second: types.MeterResult = types.charge_effect(first.usage, env);
+    let cancelled: proc.ProcessObservation = proc.cancel(start.handle);
+    let third: types.MeterResult = types.charge_effect(second.usage, env);
+    let final: proc.ProcessObservation = proc.reap(start.handle);
+    let fourth: types.MeterResult = types.charge_effect(third.usage, env);
+    let cleaned: bool = final.has_cleanup_result && final.cleanup_complete && final.launcher_reaped;
+    return Receipt { usage: fourth.usage, started: true, observed: true,
+        initial_status: observed.status, cancel_status: cancelled.status, final_status: final.status,
+        cancel_requested: true, reaped: final.launcher_reaped, cleanup_complete: cleaned,
+        outcome: select(cleaned, types.outcome_completed(), types.outcome_provider_failure(id, 53)) };
+}

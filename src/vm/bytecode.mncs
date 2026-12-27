@@ -254,7 +254,7 @@ fn verify_program(prog: VmProgram) -> (result: VerifyResult) {
     if prog.function_count == 0 || prog.function_count > 32 {
         return VerifyResult { ok: false, status: 1, detail_code: 5 };
     }
-    if prog.block_count > 128 || prog.instr_count > 512 || prog.arg_slot_count > 512 {
+    if prog.iter_count > 32 || prog.callable_count > 32 || prog.block_count > 128 || prog.instr_count > 512 || prog.arg_slot_count > 512 {
         return VerifyResult { ok: false, status: 1, detail_code: 6 };
     }
 
@@ -277,6 +277,7 @@ fn verify_program(prog: VmProgram) -> (result: VerifyResult) {
         let f: FunctionDef = prog.functions[fi];
         let bad_entry: bool = f.entry_block >= prog.block_count
             || f.block_start +% f.block_count > prog.block_count
+            || f.iter_start > prog.iter_count || f.iter_count > prog.iter_count -% f.iter_start
             || f.slot_count > 64
             || f.param_count > f.slot_count;
         next f_res = VerifyResult {

@@ -1,0 +1,47 @@
+mncs 0.19;
+module mncs.vm.live.image;
+use mncs.vm.types.v1 as types;
+use mncs.vm.engine.v1 as engine;
+use mncs.vm.authority.v1 as cap;
+use mncs.vm.session.v1 as session;
+use mncs.vm.indexed_fs.v1 as fs;
+use mncs.vm.cli.v1 as cli;
+
+fn read(image: [byte; up_to 4096], pinned: [byte; 32]) -> (result: u64)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let args: [types.VmValue; up_to 16] = [types.int_value(64, false, 0), types.int_value(64, false, 1), types.int_value(64, false, 1)];
+    let req: session.CallRequest = session.CallRequest { mode: 0, target_hash: 32, type_args_hash: 0, args: args,
+        has_envelope_override: false, envelope_override: types.default_envelope() };
+    let denied: [bool; 32] = [false; 32];
+    let binding: fs.Binding = fs.Binding { digest: pinned, capability_id: 7, allowed: replace(denied, 31, true) };
+    let done: engine.VmState = cli.run_indexed_bytes(image, req, cap.cap_env_grant(cap.cap_env_empty(), 7), binding);
+    if done.outcome.kind != 0 { return 256 + done.outcome.kind; }
+    if !done.has_returned || done.returned.pool_len != 1 { return 999; }
+    return done.pool.items[done.returned.pool_offset].scalar;
+}
+
+// Trusted qualification fixture. The owner supplies a pinned image with a
+// no-argument entry that returns Platform's seven-field DurableOpReceipt.
+fn durable(image: [byte; up_to 4096], pinned: [byte; 32]) -> (result: u64)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let req: session.CallRequest = session.CallRequest { mode: 0, target_hash: 42, type_args_hash: 0, args: [],
+        has_envelope_override: false, envelope_override: types.default_envelope() };
+    let denied: [bool; 32] = [false; 32];
+    let writes: [bool; 32] = replace(replace(denied, 14, true), 15, true);
+    let binding: fs.Binding = fs.Binding { digest: pinned, capability_id: 7, allowed: replace(replace(writes, 24, true), 31, true) };
+    let done: engine.VmState = cli.run_indexed_bytes(image, req, cap.cap_env_grant(cap.cap_env_empty(), 7), binding);
+    if done.outcome.kind != 0 { return 10000 * done.outcome.kind + done.outcome.code; }
+    if !done.has_returned || done.returned.kind != 5 || done.returned.pool_len != 7 { return 999; }
+    let off: u64 = done.returned.pool_offset;
+    if done.pool.items[off].scalar != 0 || done.pool.items[off +% 4].scalar != 2
+        || done.pool.items[off +% 6].scalar != 1 { return 998; }
+    return done.effects.count;
+}

@@ -1,0 +1,114 @@
+mncs 0.19;
+module mncs.vm.live.indexed;
+use mncs.vm.types.v1 as types;
+use mncs.vm.bytecode.v1 as bc;
+use mncs.vm.engine.v1 as engine;
+use mncs.vm.authority.v1 as cap;
+use mncs.vm.session.v1 as session;
+use mncs.vm.indexed_fs.v1 as fs;
+
+fn program() -> (result: bc.VmProgram) {
+    let p: bc.VmProgram = bc.program_init();
+    let b: bc.BlockDef = bc.BlockDef { ..bc.blank_block(), instr_count: 23, term_kind: 0, term_has_value: true, term_cond: 9 };
+    let f: bc.FunctionDef = bc.FunctionDef { ..bc.blank_function(), slot_count: 12, block_count: 1 };
+    let c: bc.CallableDef = bc.CallableDef { ..bc.blank_callable(), fn_id_hash: 42 };
+    let byte_ty: types.VmType = types.VmType { ..bc.blank_type(), kind: 2 };
+    let uint: types.VmType = types.VmType { ..bc.blank_type(), kind: 3, bits: 64 };
+    let i0: bc.InstrDef = bc.InstrDef { ..bc.blank_instr(), opcode: 1, dst: 0, imm_u64: 120, result_ty: byte_ty };
+    let i1: bc.InstrDef = bc.InstrDef { ..bc.blank_instr(), opcode: 1, dst: 1, imm_u64: 121, result_ty: byte_ty };
+    let i2: bc.InstrDef = bc.InstrDef { ..bc.blank_instr(), opcode: 1, dst: 2, imm_u64: 65, result_ty: byte_ty };
+    let i3: bc.InstrDef = bc.InstrDef { ..bc.blank_instr(), opcode: 1, dst: 3, imm_u64: 0, result_ty: uint };
+    let i4: bc.InstrDef = bc.InstrDef { ..bc.blank_instr(), opcode: 1, dst: 4, imm_u64: 2, result_ty: uint };
+    let i5: bc.InstrDef = bc.InstrDef { ..bc.blank_instr(), opcode: 19, dst: 5, aux: 2, aux2: 64, arg_start: 0, arg_count: 1 };
+    let i6: bc.InstrDef = bc.InstrDef { ..bc.blank_instr(), opcode: 19, dst: 6, aux: 2, aux2: 64, arg_start: 1, arg_count: 1 };
+    let i7: bc.InstrDef = bc.InstrDef { ..bc.blank_instr(), opcode: 19, dst: 7, aux: 2, aux2: 64, arg_start: 2, arg_count: 1 };
+    let i8: bc.InstrDef = bc.InstrDef { ..bc.blank_instr(), opcode: 31, dst: 8, aux: 7, aux2: 14, arg_start: 3, arg_count: 2 };
+    let i9: bc.InstrDef = bc.InstrDef { ..bc.blank_instr(), opcode: 31, dst: 10, aux: 7, aux2: 19, arg_start: 5, arg_count: 2 };
+    let i10: bc.InstrDef = bc.InstrDef { ..bc.blank_instr(), opcode: 31, dst: 10, aux: 7, aux2: 20, arg_start: 7, arg_count: 3 };
+    let i11: bc.InstrDef = bc.InstrDef { ..bc.blank_instr(), opcode: 31, dst: 10, aux: 7, aux2: 15, arg_start: 10, arg_count: 1 };
+    let i12: bc.InstrDef = bc.InstrDef { ..bc.blank_instr(), opcode: 31, dst: 8, aux: 7, aux2: 16, arg_start: 11, arg_count: 2 };
+    let i13: bc.InstrDef = bc.InstrDef { ..bc.blank_instr(), opcode: 31, dst: 10, aux: 7, aux2: 15, arg_start: 13, arg_count: 1 };
+    let i14: bc.InstrDef = bc.InstrDef { ..bc.blank_instr(), opcode: 31, dst: 10, aux: 7, aux2: 23, arg_start: 14, arg_count: 0 };
+    let i15: bc.InstrDef = bc.InstrDef { ..bc.blank_instr(), opcode: 31, dst: 10, aux: 7, aux2: 24, arg_start: 14, arg_count: 0 };
+    let i16: bc.InstrDef = bc.InstrDef { ..bc.blank_instr(), opcode: 31, dst: 10, aux: 7, aux2: 0, arg_start: 14, arg_count: 1 };
+    let i17: bc.InstrDef = bc.InstrDef { ..bc.blank_instr(), opcode: 31, dst: 10, aux: 7, aux2: 3, arg_start: 15, arg_count: 1 };
+    let i18: bc.InstrDef = bc.InstrDef { ..bc.blank_instr(), opcode: 31, dst: 10, aux: 7, aux2: 4, arg_start: 16, arg_count: 1 };
+    let i19: bc.InstrDef = bc.InstrDef { ..bc.blank_instr(), opcode: 31, dst: 10, aux: 7, aux2: 30, arg_start: 17, arg_count: 1 };
+    let i20: bc.InstrDef = bc.InstrDef { ..bc.blank_instr(), opcode: 31, dst: 9, aux: 7, aux2: 31, arg_start: 18, arg_count: 3 };
+    let i21: bc.InstrDef = bc.InstrDef { ..bc.blank_instr(), opcode: 31, dst: 11, aux: 7, aux2: 18, arg_start: 21, arg_count: 1 };
+    let i22: bc.InstrDef = bc.InstrDef { ..bc.blank_instr(), opcode: 31, dst: 10, aux: 7, aux2: 17, arg_start: 22, arg_count: 1 };
+    let code0: [bc.InstrDef; 512] = replace(p.instrs, 0, i0);
+    let code1: [bc.InstrDef; 512] = replace(code0, 1, i1);
+    let code2: [bc.InstrDef; 512] = replace(code1, 2, i2);
+    let code3: [bc.InstrDef; 512] = replace(code2, 3, i3);
+    let code4: [bc.InstrDef; 512] = replace(code3, 4, i4);
+    let code5: [bc.InstrDef; 512] = replace(code4, 5, i5);
+    let code6: [bc.InstrDef; 512] = replace(code5, 6, i6);
+    let code7: [bc.InstrDef; 512] = replace(code6, 7, i7);
+    let code8: [bc.InstrDef; 512] = replace(code7, 8, i8);
+    let code9: [bc.InstrDef; 512] = replace(code8, 9, i9);
+    let code10: [bc.InstrDef; 512] = replace(code9, 10, i10);
+    let code11: [bc.InstrDef; 512] = replace(code10, 11, i11);
+    let code12: [bc.InstrDef; 512] = replace(code11, 12, i12);
+    let code13: [bc.InstrDef; 512] = replace(code12, 13, i13);
+    let code14: [bc.InstrDef; 512] = replace(code13, 14, i14);
+    let code15: [bc.InstrDef; 512] = replace(code14, 15, i15);
+    let code16: [bc.InstrDef; 512] = replace(code15, 16, i16);
+    let code17: [bc.InstrDef; 512] = replace(code16, 17, i17);
+    let code18: [bc.InstrDef; 512] = replace(code17, 18, i18);
+    let code19: [bc.InstrDef; 512] = replace(code18, 19, i19);
+    let code20: [bc.InstrDef; 512] = replace(code19, 20, i20);
+    let code21: [bc.InstrDef; 512] = replace(code20, 21, i21);
+    let code22: [bc.InstrDef; 512] = replace(code21, 22, i22);
+    let slots0: [u64; 512] = replace(p.arg_slots, 0, 0);
+    let slots1: [u64; 512] = replace(slots0, 1, 1);
+    let slots2: [u64; 512] = replace(slots1, 2, 2);
+    let slots3: [u64; 512] = replace(slots2, 3, 5);
+    let slots4: [u64; 512] = replace(slots3, 4, 7);
+    let slots5: [u64; 512] = replace(slots4, 5, 8);
+    let slots6: [u64; 512] = replace(slots5, 6, 7);
+    let slots7: [u64; 512] = replace(slots6, 7, 8);
+    let slots8: [u64; 512] = replace(slots7, 8, 3);
+    let slots9: [u64; 512] = replace(slots8, 9, 7);
+    let slots10: [u64; 512] = replace(slots9, 10, 8);
+    let slots11: [u64; 512] = replace(slots10, 11, 8);
+    let slots12: [u64; 512] = replace(slots11, 12, 6);
+    let slots13: [u64; 512] = replace(slots12, 13, 8);
+    let slots14: [u64; 512] = replace(slots13, 14, 8);
+    let slots15: [u64; 512] = replace(slots14, 15, 8);
+    let slots16: [u64; 512] = replace(slots15, 16, 8);
+    let slots17: [u64; 512] = replace(slots16, 17, 8);
+    let slots18: [u64; 512] = replace(slots17, 18, 8);
+    let slots19: [u64; 512] = replace(slots18, 19, 3);
+    let slots20: [u64; 512] = replace(slots19, 20, 4);
+    let slots21: [u64; 512] = replace(slots20, 21, 5);
+    let slots22: [u64; 512] = replace(slots21, 22, 11);
+    return bc.VmProgram { ..p, artifact_digest: [9; 32],
+        functions: replace(p.functions, 0, f), function_count: 1,
+        blocks: replace(p.blocks, 0, b), block_count: 1,
+        callables: replace(p.callables, 0, c), callable_count: 1,
+        required_caps: replace(p.required_caps, 0, 7), required_cap_count: 1,
+        instrs: code22, instr_count: 23, arg_slots: slots22, arg_slot_count: 23 };
+}
+
+fn exercise(mode: u64) -> (result: u64)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let image: bc.VmProgram = program();
+    let first: bc.InstrDef = bc.InstrDef { ..image.instrs[8], arg_count: select(mode == 5, 1, 2) };
+    let p: bc.VmProgram = bc.VmProgram { ..image, instrs: replace(image.instrs, 8, first), required_cap_count: select(mode == 6, 0, 1) };
+    let env: types.ResourceEnvelope = types.ResourceEnvelope { ..types.default_envelope(), effects_limit: select(mode == 1, 0, 20) };
+    let req: session.CallRequest = session.CallRequest { mode: 0, target_hash: 42, type_args_hash: 0, args: [], has_envelope_override: true, envelope_override: env };
+    let caps: cap.CapabilityEnv = cap.cap_env_grant(cap.cap_env_empty(), select(mode == 2, 8, 7));
+    let allowed: [bool; 32] = [true; 32];
+    let binding: fs.Binding = fs.Binding { digest: select(mode == 3, [8; 32], p.artifact_digest), capability_id: 7, allowed: replace(allowed, 14, mode != 4) };
+    let done: engine.VmState = fs.run_call(p, req, caps, binding);
+    if done.outcome.kind != 0 { return done.outcome.kind *% 100 +% done.outcome.detail_code; }
+    if !done.has_returned || done.returned.pool_len != 2 { return 99; }
+    let off: u64 = done.returned.pool_offset;
+    if done.pool.items[off].scalar != 65 || done.pool.items[off +% 1].scalar != 65 { return 98; }
+    return done.effects.count;
+}

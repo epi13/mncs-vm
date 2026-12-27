@@ -21,6 +21,8 @@ use mncs.vm.bytecode.v1 as bc;
 use mncs.vm.authority.v1 as cap;
 use mncs.vm.loader.v1 as loader;
 use mncs.vm.session.v1 as session;
+use mncs.vm.indexed_fs.v1 as indexed;
+use mncs.vm.engine.v1 as engine;
 
 record CliCommand {
     kind: u64,
@@ -121,4 +123,24 @@ fn run_bytecode(
         envelope_override: types.default_envelope()
     };
     return session.run_call(dec.program, req, cap.cap_env_empty(), cap.provider_table_empty());
+}
+
+// Explicitly bound sibling of run-bytes. MNCSVM01 has no serialized
+// capability table. The caller supplies a single local ID pinned to the
+// verified payload. An image cannot authorize itself.
+fn run_indexed_bytes(image: [byte; up_to 4096], req: session.CallRequest,
+    caps: cap.CapabilityEnv, binding: indexed.Binding) -> (result: engine.VmState)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let dec: loader.DecodeResult = loader.decode_bytecode(image);
+    if !dec.ok || dec.program.artifact_digest != binding.digest {
+        let empty: engine.VmState = engine.init_state(bc.program_init(), 0, [], types.default_envelope(), cap.cap_env_empty(), cap.provider_table_empty());
+        return engine.halt_with(empty, types.outcome_invalid_request(43));
+    }
+    let bound: bc.VmProgram = bc.VmProgram { ..dec.program,
+        required_caps: replace(dec.program.required_caps, 0, binding.capability_id), required_cap_count: 1 };
+    return indexed.run_call(bound, req, caps, binding);
 }

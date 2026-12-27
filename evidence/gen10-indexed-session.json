@@ -1,0 +1,68 @@
+{
+  "base": "59576e96a429eb72c22f4c20f9f0058870c08036",
+  "tool": "mncs-gen10",
+  "backend": "mncs-research-bytecode",
+  "tests": {
+    "debug_dag_tests.mncs.json": 2,
+    "engine_tests.mncs.json": 4,
+    "indexed_fs_tests.mncs.json": 2,
+    "loader_alpine_tests.mncs.json": 5,
+    "policy_tests.mncs.json": 3,
+    "scalar_tests.mncs.json": 3,
+    "session_cli_tests.mncs.json": 2
+  },
+  "indexed": {
+    "operations": 14,
+    "observations": 15,
+    "result": "y = AA",
+    "refused_without_io": [
+      "budget",
+      "grant",
+      "digest",
+      "operation",
+      "arity",
+      "undeclared capability"
+    ],
+    "fixture": "b61efe63449ed529b451fff22c892b8c3c4da32ed5994d3862854e5a762569ae"
+  },
+  "image": {
+    "payload_sha256": "6d4cbce1733f9a743b8f95780a2edd0546a32cb04bd28c12e57a6077bb0e314b",
+    "offset": 1,
+    "read": 90,
+    "refused": [
+      "tamper",
+      "wrong pin"
+    ]
+  },
+  "durable": {
+    "target": "mncs.platform.fs_durable.v1::fs_durable_create",
+    "source_wire_sha256": "60560978071da4979d2b006f82d60a28cef6810e8ef461b25b67823782d80327",
+    "conversion": "private bounded Python wire projection with literal wrapper",
+    "payload_sha256": "736cc8472f9e22e2a072e84483288dac298a6d5d639e3f557001efc26279e3de",
+    "effects": [
+      "fs_list",
+      "fs_write",
+      "fs_write",
+      "fs_read",
+      "fs_list"
+    ],
+    "verified": true,
+    "content": "BB",
+    "restart_offset_1": 66
+  },
+  "process": {
+    "target": "/usr/bin/sleep",
+    "observations": [
+      "process:start:status=Running:has_handle=true:detail=",
+      "process:process_observe:status=Running:cleanup=Some(false)",
+      "process:process_cancel:status=Cancelled:cleanup=Some(true)",
+      "process:process_reap:status=Cancelled:cleanup=Some(true)"
+    ],
+    "refused_without_launch": [
+      "missing grant",
+      "insufficient effect budget"
+    ],
+    "inaccessible_bus": "provider failure",
+    "scope": "typed transaction only"
+  }
+}
