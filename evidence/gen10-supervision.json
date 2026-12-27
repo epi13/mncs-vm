@@ -1,0 +1,122 @@
+{
+  "base": "18d71c9",
+  "compiler": "4d74a4f",
+  "fixture": "1f5772f81ae313ae2e7170348a86a6ac6604f3951cd91930c65a94f02aa17d64",
+  "images": {
+    "pair": "f2b86df55b23d74bc681b7e43da81c03a9f9aecabf839950f60d5f59498163e6",
+    "binary": "edde441e1d36f87750856156fd38e7fe6b8d2be6576aac0bf995308ece94efda"
+  },
+  "runs": [
+    {
+      "mode": 0,
+      "returned": [
+        0,
+        7,
+        7,
+        2
+      ],
+      "effects": [
+        "process_start",
+        "process_start",
+        "process_observe",
+        "process_cancel",
+        "process_cancel",
+        "process_reap",
+        "process_reap"
+      ],
+      "observations": [
+        "process:start:status=Running:has_handle=true:detail=",
+        "process:start:status=Running:has_handle=true:detail=",
+        "process:process_observe:status=Running:cleanup=Some(false)",
+        "process:process_cancel:status=Cancelled:cleanup=Some(true)",
+        "process:process_cancel:status=Cancelled:cleanup=Some(true)",
+        "process:process_reap:status=Cancelled:cleanup=Some(true)",
+        "process:process_reap:status=Cancelled:cleanup=Some(true)"
+      ]
+    },
+    {
+      "mode": 1,
+      "returned": [
+        3,
+        8,
+        7,
+        7
+      ],
+      "effects": [
+        "process_start",
+        "process_start",
+        "process_cancel",
+        "process_reap",
+        "process_cancel",
+        "process_reap"
+      ],
+      "observations": [
+        "process:start:status=Running:has_handle=true:detail=",
+        "process:start:status=Running:has_handle=true:detail=",
+        "process:process_cancel:status=Cancelled:cleanup=Some(true)",
+        "process:process_reap:status=Cancelled:cleanup=Some(true)",
+        "process:process_cancel:status=Cancelled:cleanup=Some(true)",
+        "process:process_reap:status=Cancelled:cleanup=Some(true)"
+      ]
+    },
+    {
+      "mode": 2,
+      "returned": [
+        6,
+        3,
+        4,
+        3
+      ],
+      "effects": [
+        "process_start",
+        "process_cancel",
+        "process_reap"
+      ],
+      "observations": [
+        "process:start:status=Running:has_handle=true:detail=",
+        "process:process_cancel:status=Cancelled:cleanup=Some(true)",
+        "process:process_reap:status=Cancelled:cleanup=Some(true)"
+      ]
+    },
+    {
+      "mode": 3,
+      "returned": [
+        6,
+        3,
+        6,
+        6
+      ],
+      "effects": [
+        "process_start",
+        "process_start",
+        "process_cancel",
+        "process_reap",
+        "process_cancel",
+        "process_reap"
+      ],
+      "observations": [
+        "process:start:status=Running:has_handle=true:detail=",
+        "process:start:status=Running:has_handle=true:detail=",
+        "process:process_cancel:status=Cancelled:cleanup=Some(true)",
+        "process:process_reap:status=Cancelled:cleanup=Some(true)",
+        "process:process_cancel:status=Cancelled:cleanup=Some(true)",
+        "process:process_reap:status=Cancelled:cleanup=Some(true)"
+      ]
+    },
+    {
+      "mode": 4,
+      "returned": [
+        0,
+        1,
+        5,
+        1
+      ],
+      "effects": [
+        "process_run"
+      ],
+      "observations": [
+        "process:exit=Some(0):stdout_sha256:ccd63cfac52e4af19f310ae0d97cffc27db3a728dfbceee713c99f4de3198a13:stderr_sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ]
+    }
+  ]
+}

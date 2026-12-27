@@ -1,0 +1,17 @@
+mncs 0.19;
+module mncs.vm.tests.process_owner;
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.vm.process_host.v1 as host;
+
+test distinct_generations_and_cleanup_credits() -> (result: TestResult) {
+    let empty: host.Child = host.vacant();
+    let live: host.Child = host.Child { ..empty, active: true, generation: 1 };
+    let other: host.Child = host.Child { ..live, generation: 2, terminal: true };
+    let children: [host.Child;4] = [live,other,empty,empty];
+    let reuse: [host.Child;4] = replace(children,0,host.Child { ..live, generation: 3, cancelled: true });
+    let full: [host.Child;4] = [live,other,live,other];
+    return from_assertion(equals_bool(true,host.reserve(children) == 3 && host.reserve(reuse) == 2
+        && host.find(children,0) == 2 && host.find(children,2) == 1 && host.find(reuse,1) == 4
+        && host.find(reuse,3) == 0 && host.find(full,0) == 4,20920));
+}

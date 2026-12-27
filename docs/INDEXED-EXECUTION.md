@@ -74,7 +74,7 @@ operations 32 through 36 in order. The outer process_capability must still
 authorize the actual executable. Capability 8 alone grants no OS access.
 
 * Slot 32 decodes a request and returns all nine ProcessResult fields.
-* Slot 33 starts one owned child. It requires cancellation and reap grants
+* Slot 33 starts an owned child. It requires cancellation and reap grants
   and reserves two additional effects before launching.
 * Slots 34, 35 and 36 observe, cancel and reap the active generation.
   The host token stays in the owner. The VM uses a local opaque tag
@@ -91,9 +91,9 @@ up to 256 argv entries, each up to 1024 bytes, within the 4096-cell pool.
 The public Platform fixtures use a single argument. Inline stdin is limited
 to 4096 bytes with up to 256 additional 4096-byte chunks within the shared
 pool. Nonempty environment entries and producer-side capture paging remain
-unsupported. The owner supports one active child, a maximum of 1024 VM
-steps and no cross-session handles. It does not implement a general
-multi-child scheduler. The existing typed cancel_scope entry remains
+unsupported. The owner supports four active children, a maximum of 1024 VM
+steps and no cross-session handles. This is a bounded
+supervisor. The existing typed cancel_scope entry remains
 available for callers that already have a standard ProcessRequest.
 
 ### Live test interpretation
@@ -153,3 +153,23 @@ only describes the current snapshot. Check provider status and truncation
 separately. Input decoding uses the same validated reader and preserves
 chunk boundaries, order and binary zeroes. The 4096-cell VM pool also
 contains launch records and descriptors, so maximum sizes are conditional.
+
+### Overlapping children
+
+Each owner holds four private child slots. A monotonic generation selects
+the matching slot, even after an earlier slot is reused. Each child reserves
+its own capture ranges plus cancel and reap credits. A confirmed terminal
+or cancelled child retains one reap credit. Available pool space can limit
+concurrency before the slot count does. Teardown visits every live slot.
+
+Compile std.process and tests/live/children.mncs in that order with the
+full image compiler. Select mncs.vm.live.children::pair for modes 0–3
+and ::binary for mode 4. Call tests/live/supervise.mncs exercise with
+the image, independent digest and mode. Grant only /usr/bin/sleep for
+pair or /usr/bin/cat for binary. See evidence/gen10-supervision.json.
+
+The pair starts two children, observes the second and reaps in reverse
+order. Mode 1 denies observe, mode 2 cannot fund the second start and
+mode 3 spends every remaining credit on cleanup. Failed dispatch may
+charge an effect without calling the provider. Binary verifies the five
+bytes 77, 78, 0, 255, 10 from inline input and two successive chunks.

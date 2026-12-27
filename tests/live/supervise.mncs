@@ -1,0 +1,37 @@
+mncs 0.19;
+module mncs.vm.live.supervise;
+use mncs.vm.process_host.v1 as host;
+use mncs.vm.process_values.v1 as values;
+use mncs.vm.types.v1 as types;
+use mncs.vm.engine.v1 as engine;
+use mncs.vm.authority.v1 as cap;
+
+// 0 normal pair, 1 deny observe, 2 underfund second start,
+// 3 reserve all remaining credits for teardown, 4 binary stdin.
+fn exercise(image: [byte; up_to 4096], pin: [byte;32], mode: u64) -> (result: [u64; up_to 5])
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let grants: [bool;5] = [true;5];
+    let binding: host.Binding = host.Binding { digest: pin, allowed: replace(grants,2,mode != 1) };
+    let caps: cap.CapabilityEnv = cap.cap_env_grant(cap.cap_env_empty(),8);
+    let env: types.ResourceEnvelope = types.ResourceEnvelope { ..types.default_envelope(),
+        effects_limit: select(mode == 2,5,select(mode == 3,6,7)), steps_limit: 1000 };
+    let sleep: [byte; up_to 1024] = [47,117,115,114,47,98,105,110,47,115,108,101,101,112];
+    let cat: [byte; up_to 1024] = [47,117,115,114,47,98,105,110,47,99,97,116];
+    let dash: [byte; up_to 1024] = [45];
+    let seconds: [byte; up_to 1024] = [50];
+    let done: engine.VmState = host.run(image,binding,caps,select(mode == 4,cat,sleep),
+        select(mode == 4,dash,seconds),[47,116,109,112],4000,env);
+    if done.outcome.kind != 0 { return [done.outcome.kind,done.outcome.code,done.usage.effects,done.effects.count]; }
+    if !done.has_returned || done.returned.kind != 5 { return [901]; }
+    let off: u64 = done.returned.pool_offset;
+    if mode == 4 {
+        if done.returned.pool_len != 9 || done.pool.items[off+1].scalar != 1 || done.pool.items[off].scalar != 0 { return [902]; }
+        let page: values.Page = values.page(done.pool,done.pool.items[off+4],0);
+        if !page.valid || page.more || page.data != [77,78,0,255,10] { return [903]; }
+        return [0,done.usage.effects,page.cursor,done.pool.items[off+2].scalar];
+    }
+    if done.returned.pool_len != 36 || done.pool.items[off+31].scalar != 1 || done.pool.items[off+32].scalar != 1 { return [904]; }
+    return [0,done.usage.effects,done.effects.count,done.pool.items[off].aux];
+}

@@ -13,8 +13,7 @@ use mncs.std.process.v1 as proc;
 // The provider token never becomes a VM value. A generation is meaningful
 // only within one run, which accepts no handle-valued input from its caller.
 record Binding { digest: [byte;32], allowed: [bool;5] }
-record Owner {
-    vm: engine.VmState,
+record Child {
     active: bool,
     cancelled: bool,
     terminal: bool,
@@ -22,6 +21,35 @@ record Owner {
     handle: proc.ProcessHandle,
     stdout: values.Capture,
     stderr: values.Capture
+}
+
+record Owner { vm: engine.VmState, children: [Child;4], generation: u64 }
+
+fn vacant() -> (result: Child) {
+    return Child { active: false, cancelled: false, terminal: false, generation: 0,
+        stdout: values.capture(0,0), stderr: values.capture(0,0), handle: proc.ProcessHandle { token: [0;32] } };
+}
+
+// Generation zero asks for a free slot. Live handles never use zero.
+fn find(children: [Child;4], generation: u64) -> (result: u64) {
+    iterate i up_to 4 carrying index: u64 = 4 {
+        let c: Child = children[i];
+        if select(c.active,c.generation,0) == generation { return i; }
+        next index = index;
+    }
+    return index;
+}
+
+fn reserve(children: [Child;4]) -> (result: u64) {
+    iterate i up_to 4 carrying total: u64 = 0 {
+        let c: Child = children[i];
+        next total = total + select(c.active,select(c.cancelled || c.terminal,1,2),0);
+    }
+    return total;
+}
+
+fn save(o: Owner, index: u64, c: Child) -> (result: Owner) {
+    return Owner { ..o, children: replace(o.children,index,c) };
 }
 
 fn halt(o: Owner, reason: types.VmOutcome) -> (result: Owner) {
@@ -43,18 +71,17 @@ fn commit(o: Owner, inst: bc.InstrDef, result_span: args.Span) -> (result: Owner
     return Owner { ..o, vm: done };
 }
 
-fn observed(o: Owner, r: proc.ProcessObservation) -> (result: Owner) {
-    // A child may already be reaped on the first observation. Keep the
-    // handle for the explicit reap, without cancelling a finished child.
+fn observed(c: Child, r: proc.ProcessObservation) -> (result: Child) {
     let terminal: bool = r.launcher_reaped && r.has_cleanup_result && r.cleanup_complete;
-    return Owner { ..o, terminal: terminal, stdout: values.Capture { ..o.stdout, seen: r.stdout.len },
-        stderr: values.Capture { ..o.stderr, seen: r.stderr.len } };
+    return Child { ..c, terminal: terminal, stdout: values.Capture { ..c.stdout, seen: r.stdout.len },
+        stderr: values.Capture { ..c.stderr, seen: r.stderr.len } };
 }
 
-fn report(o: Owner, inst: bc.InstrDef, r: proc.ProcessObservation) -> (result: Owner) {
-    let obs: args.Span = values.observation(o.vm.pool,r,o.stdout,o.stderr);
-    if !obs.ok && o.vm.pool.len <= 4060 { return refuse(o,inst,true); }
-    return commit(observed(o,r),inst,obs);
+fn report(o: Owner, index: u64, c: Child, inst: bc.InstrDef, r: proc.ProcessObservation) -> (result: Owner) {
+    let obs: args.Span = values.observation(o.vm.pool,r,c.stdout,c.stderr);
+    let updated: Owner = save(o,index,observed(c,r));
+    if !obs.ok && o.vm.pool.len <= 4060 { return refuse(updated,inst,true); }
+    return commit(updated,inst,obs);
 }
 
 fn invoke(o: Owner, inst: bc.InstrDef, arg: types.VmValue, binding: Binding) -> (result: Owner)
@@ -64,7 +91,6 @@ fn invoke(o: Owner, inst: bc.InstrDef, arg: types.VmValue, binding: Binding) -> 
     let op: u64 = inst.aux2;
     let pool: types.ValuePool = o.vm.pool;
     if op == 32 || op == 33 {
-        if o.active { return refuse(o,inst,true); }
         let launch: values.Launch = values.decode(pool,arg);
         if !launch.valid { return refuse(o,inst,true); }
         if op == 32 {
@@ -72,45 +98,56 @@ fn invoke(o: Owner, inst: bc.InstrDef, arg: types.VmValue, binding: Binding) -> 
             return commit(o,inst,values.completed(pool,r));
         }
         if !binding.allowed[3] || !binding.allowed[4] { return refuse(o,inst,false); }
-        if o.vm.envelope.effects_limit - o.vm.usage.effects < 2 { return halt(o,types.outcome_budget_exhausted(3)); }
+        let slot: u64 = find(o.children,0);
+        if slot == 4 { return refuse(o,inst,true); }
+        if o.vm.envelope.effects_limit - o.vm.usage.effects < reserve(o.children) + 2 { return halt(o,types.outcome_budget_exhausted(3)); }
         let stdout: values.Capture = values.capture(pool.len,launch.request.stdout_limit);
         let stderr: values.Capture = values.capture(pool.len + stdout.limit,launch.request.stderr_limit);
         let end: u64 = stderr.base + stderr.limit;
         if end + 39 > 4096 { return halt(o,types.outcome_budget_exhausted(2)); }
         let reserved: types.ValuePool = types.ValuePool { ..pool, len: end };
         let start: proc.ProcessStartResult = proc.start(launch.request);
-        let owned: Owner = Owner { ..o, terminal: false, stdout: stdout, stderr: stderr, active: start.has_handle, handle: start.handle, generation: o.generation + 1, cancelled: false };
+        let child: Child = Child { terminal: false, stdout: stdout, stderr: stderr, active: start.has_handle, handle: start.handle, generation: o.generation + 1, cancelled: false };
+        let owned: Owner = save(Owner { ..o, generation: child.generation },slot,observed(child,start.observation));
         let token: types.VmValue = types.VmValue { ..types.unit_value(), kind: 9, scalar: owned.generation };
         let obs: args.Span = values.observation(reserved,start.observation,stdout,stderr);
         if !obs.ok { return refuse(owned,inst,true); }
-        return commit(observed(owned,start.observation),inst,values.pack(obs.pool,5,[token,types.bool_value(start.has_handle),obs.value]));
+        return commit(owned,inst,values.pack(obs.pool,5,[token,types.bool_value(start.has_handle),obs.value]));
     }
-    if !o.active || arg.kind != 9 || arg.scalar != o.generation { return refuse(o,inst,true); }
+    if arg.kind != 9 || arg.scalar == 0 { return refuse(o,inst,true); }
+    let index: u64 = find(o.children,arg.scalar);
+    if index == 4 { return refuse(o,inst,true); }
+    let c: Child = o.children[index];
     if op == 34 {
-        let seen: proc.ProcessObservation = proc.observe(o.handle);
-        return report(o,inst,seen);
+        let seen: proc.ProcessObservation = proc.observe(c.handle);
+        return report(o,index,c,inst,seen);
     }
     if op == 35 {
-        let cancelled: proc.ProcessObservation = proc.cancel(o.handle);
-        return report(Owner { ..o, cancelled: true },inst,cancelled);
+        let cancelled: proc.ProcessObservation = proc.cancel(c.handle);
+        return report(o,index,Child { ..c, cancelled: true },inst,cancelled);
     }
-    let final: proc.ProcessObservation = proc.reap(o.handle);
-    let closed: Owner = Owner { ..o, active: false };
+    let final: proc.ProcessObservation = proc.reap(c.handle);
+    let closed: Child = Child { ..c, active: false };
     if !final.has_cleanup_result || !final.cleanup_complete || !final.launcher_reaped {
-        return refuse(closed,inst,true);
+        return refuse(save(o,index,closed),inst,true);
     }
-    return report(closed,inst,final);
+    return report(o,index,closed,inst,final);
 }
 
 // A malformed cancel/reap must not spend the last cleanup credit.
 fn consumes_reserve(p: bc.VmProgram, o: Owner, inst: bc.InstrDef) -> (result: bool) {
-    if inst.aux != 8 || (inst.aux2 != 36 && (inst.aux2 != 35 || o.cancelled || o.terminal))
+    if inst.aux != 8 || (inst.aux2 != 36 && inst.aux2 != 35)
         || inst.arg_count != 1 || inst.arg_start >= p.arg_slot_count { return false; }
     let f: engine.VmFrame = o.vm.frames[o.vm.frame_depth-1];
     let slots: u64 = p.functions[f.fn_index].slot_count;
     let index: u64 = p.arg_slots[inst.arg_start];
     if index >= slots || inst.dst >= slots { return false; }
-    return f.slot_live[index] && f.slots[index].kind == 9 && f.slots[index].scalar == o.generation;
+    let token: types.VmValue = f.slots[index];
+    if !f.slot_live[index] || token.kind != 9 || token.scalar == 0 { return false; }
+    let slot: u64 = find(o.children,token.scalar);
+    if slot == 4 { return false; }
+    let c: Child = o.children[slot];
+    return inst.aux2 == 36 || (!c.cancelled && !c.terminal);
 }
 
 fn dispatch(p: bc.VmProgram, o: Owner, inst: bc.InstrDef, b: Binding) -> (result: Owner)
@@ -121,8 +158,8 @@ fn dispatch(p: bc.VmProgram, o: Owner, inst: bc.InstrDef, b: Binding) -> (result
     let m: types.MeterResult = types.charge_step(st.usage,st.envelope);
     if !m.ok { return halt(Owner { ..o, vm: engine.VmState { ..st, usage: m.usage } },m.outcome); }
     let op: u64 = inst.aux2;
-    let reserve: u64 = select(o.cancelled || o.terminal,1,2);
-    if o.active && st.envelope.effects_limit - m.usage.effects <= reserve && !consumes_reserve(p,o,inst) {
+    let credits: u64 = reserve(o.children);
+    if credits > 0 && st.envelope.effects_limit - m.usage.effects <= credits && !consumes_reserve(p,o,inst) {
         return halt(Owner { ..o, vm: engine.VmState { ..st, usage: m.usage } },types.outcome_budget_exhausted(3));
     }
     let e: types.MeterResult = types.charge_effect(m.usage,st.envelope);
@@ -158,14 +195,24 @@ fn cleanup(o: Owner) -> (result: engine.VmState)
     capability process_capability
     effect process_run authorized_by process_capability
 {
-    if !o.active { return o.vm; }
-    if !o.cancelled && !o.terminal {
-        let cancel: proc.ProcessObservation = proc.cancel(o.handle);
-        let m: types.MeterResult = types.charge_effect(o.vm.usage,o.vm.envelope);
-        let log: cap.EffectLog = cap.effect_log_push(o.vm.effects,8,35,2,1,true,cancel.cancellation_requested);
-        return close_child(o.handle,engine.VmState { ..o.vm, usage: m.usage, effects: log });
+    iterate i up_to 4 carrying st: engine.VmState = o.vm {
+        next st = release(o.children[i],st);
     }
-    return close_child(o.handle,o.vm);
+    return st;
+}
+
+fn release(c: Child, st: engine.VmState) -> (result: engine.VmState)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    if !c.active { return st; }
+    if !c.cancelled && !c.terminal {
+        let cancel: proc.ProcessObservation = proc.cancel(c.handle);
+        let m: types.MeterResult = types.charge_effect(st.usage,st.envelope);
+        let log: cap.EffectLog = cap.effect_log_push(st.effects,8,35,2,1,true,cancel.cancellation_requested);
+        return close_child(c.handle,engine.VmState { ..st, usage: m.usage, effects: log });
+    }
+    return close_child(c.handle,st);
 }
 
 fn close_child(handle: proc.ProcessHandle, st: engine.VmState) -> (result: engine.VmState)
@@ -199,8 +246,8 @@ fn run(image: [byte; up_to 4096], binding: Binding, caps: cap.CapabilityEnv,
     let env: types.ResourceEnvelope = session.tighten_envelope(p.envelope,limits);
     let init: engine.VmState = engine.init_state(p,p.callables[0].fn_index,
         [a.value,b.value,c.value,types.int_value(64,false,deadline)],env,caps,cap.provider_table_empty());
-    let start: Owner = Owner { vm: engine.VmState { ..init, pool: c.pool }, active: false,
-        stdout: values.capture(0,0), stderr: values.capture(0,0), cancelled: false, terminal: false, generation: 0, handle: proc.ProcessHandle { token: [0;32] } };
+    let empty: Child = vacant();
+    let start: Owner = Owner { vm: engine.VmState { ..init, pool: c.pool }, children: [empty;4], generation: 0 };
     iterate i up_to 1024 carrying o: Owner = start {
         if o.vm.halted || o.vm.frame_depth == 0 { return cleanup(o); }
         next o = advance(p,o,binding);
