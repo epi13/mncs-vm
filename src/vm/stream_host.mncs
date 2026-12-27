@@ -1,5 +1,6 @@
 mncs 0.19;
 module mncs.vm.stream_host.v1;
+use mncs.vm.stream_lanes.v1 as lanes;
 use mncs.vm.process_host.v1 as host;
 use mncs.vm.process_stream.v1 as stream;
 use mncs.vm.process_values.v1 as values;
@@ -61,18 +62,31 @@ fn run(image: [byte; up_to 4096], binding: host.Binding, caps: cap.CapabilityEnv
     effect fs_read authorized_by fs_root
     effect fs_write authorized_by fs_root
 {
+    return run_profile(image,binding,caps,program,arg,cwd,deadline,limits,false);
+}
+
+fn run_profile(image: [byte; up_to 4096], binding: host.Binding, caps: cap.CapabilityEnv,
+       program: [byte; up_to 1024], arg: [byte; up_to 1024], cwd: [byte; up_to 1024],
+       deadline: u64, limits: types.ResourceEnvelope, paired: bool) -> (result: engine.VmState)
+    capability process_capability
+    capability fs_root
+    effect process_run authorized_by process_capability
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
     let dec: loader.DecodeResult = loader.decode_bytecode(image);
     let p: bc.VmProgram = dec.program;
     let init: engine.VmState = host.initialize(dec,binding,caps,program,arg,cwd,deadline,limits);
     iterate i up_to 1024 carrying o: host.Owner = host.own(init) {
         if o.vm.halted || o.vm.frame_depth == 0 { return host.cleanup(o); }
-        next o = advance(p,o,binding,program,cwd);
+        next o = advance(p,o,binding,program,cwd,paired);
     }
     if o.vm.halted { return host.cleanup(o); }
     return host.cleanup(host.halt(o,types.outcome_budget_exhausted(0)));
 }
 
-fn advance(p: bc.VmProgram, o: host.Owner, binding: host.Binding, program: [byte; up_to 1024], cwd: [byte; up_to 1024]) -> (result: host.Owner)
+fn advance(p: bc.VmProgram, o: host.Owner, binding: host.Binding, program: [byte; up_to 1024], cwd: [byte; up_to 1024], paired: bool) -> (result: host.Owner)
     capability process_capability
     capability fs_root
     effect process_run authorized_by process_capability
@@ -84,26 +98,11 @@ fn advance(p: bc.VmProgram, o: host.Owner, binding: host.Binding, program: [byte
     let block: bc.BlockDef = p.blocks[f.block_index];
     if f.ip < block.instr_count {
         let inst: bc.InstrDef = p.instrs[block.instr_start+f.ip];
+        if inst.opcode == 31 && paired { return lanes.dispatch(p,o,inst,binding,program,cwd); }
         if inst.opcode == 31 { return dispatch(p,o,inst,binding,program,cwd); }
         if inst.opcode == 32 { return host.halt(o,types.outcome_unsupported(32)); }
     }
     return host.Owner { ..o, vm: engine.step_once(p,o.vm) };
-}
-
-// Do not expose adapter stdout (the private receipt) as target output.
-fn project(o: host.Owner, c: host.Child, inst: bc.InstrDef, obs: proc.ProcessObservation,
-           data: stream.Capture, complete: bool) -> (result: host.Owner) {
-    if data.error != 0 { return host.refuse(host.save(o,0,c),inst,true); }
-    let a: u64 = select(data.stdout.len > c.stdout.limit,c.stdout.limit,data.stdout.len);
-    let b: u64 = select(data.stderr.len > c.stderr.limit,c.stderr.limit,data.stderr.len);
-    let prior_out: bool = data.stdout_truncated || data.stdout.len > a;
-    let prior_err: bool = data.stderr_truncated || data.stderr.len > b;
-    let visible: proc.ProcessObservation = proc.ProcessObservation { ..obs,
-        stdout: data.stdout[0..a], stderr: data.stderr[0..b],
-        stdout_truncated: prior_out, stderr_truncated: prior_err,
-        exit_code: select(complete && !data.signalled,data.code as i64,0),
-        has_exit_code: complete && !data.signalled, success: complete && !data.signalled && data.code == 0 };
-    return host.report(o,0,c,inst,visible);
 }
 
 fn lifecycle(o: host.Owner, inst: bc.InstrDef, token: types.VmValue) -> (result: host.Owner)
@@ -120,19 +119,19 @@ fn lifecycle(o: host.Owner, inst: bc.InstrDef, token: types.VmValue) -> (result:
     }
     if inst.aux2 == 34 {
         let seen: proc.ProcessObservation = proc.observe(c.handle);
-        if c.cancelled { return project(o,c,inst,seen,o.prefix,false); }
+        if c.cancelled { return host.project(0,o,c,inst,seen,o.prefix,false); }
         if seen.launcher_reaped {
             if o.prefix.rounds == 0 { return host.refuse(o,inst,true); }
             let final: stream.Capture = stream.finish(seen,o.prefix,0,true);
-            return project(o,c,inst,seen,final,true);
+            return host.project(0,o,c,inst,seen,final,true);
         }
         let prefix: stream.Capture = stream.poll(o.prefix);
-        return project(host.Owner { ..o, prefix: prefix },c,inst,seen,prefix,false);
+        return host.project(0,host.Owner { ..o, prefix: prefix },c,inst,seen,prefix,false);
     }
     if inst.aux2 == 35 {
         let stopped: proc.ProcessObservation = proc.cancel(c.handle);
         let prefix: stream.Capture = o.prefix;
-        return project(o,host.Child { ..c, cancelled: true },inst,stopped,prefix,false);
+        return host.project(0,o,host.Child { ..c, cancelled: true },inst,stopped,prefix,false);
     }
     if c.cancelled {
         let stopped: proc.ProcessObservation = proc.reap(c.handle);
@@ -140,7 +139,7 @@ fn lifecycle(o: host.Owner, inst: bc.InstrDef, token: types.VmValue) -> (result:
         if !stopped.launcher_reaped || !stopped.has_cleanup_result || !stopped.cleanup_complete {
             return host.refuse(host.save(o,0,closed),inst,true);
         }
-        return project(o,closed,inst,stopped,o.prefix,false);
+        return host.project(0,o,closed,inst,stopped,o.prefix,false);
     }
     let prefix: stream.Capture = stream.drain(c.handle,o.prefix);
     if prefix.error != 0 {
@@ -150,5 +149,5 @@ fn lifecycle(o: host.Owner, inst: bc.InstrDef, token: types.VmValue) -> (result:
     }
     let done: proc.ProcessObservation = proc.reap(c.handle);
     let data: stream.Capture = stream.finish(done,prefix,0,true);
-    return project(o,host.Child { ..c, active: false },inst,done,data,true);
+    return host.project(0,o,host.Child { ..c, active: false },inst,done,data,true);
 }

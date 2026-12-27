@@ -24,7 +24,7 @@ record Child {
     stderr: values.Capture
 }
 
-record Owner { prefix: stream.Capture, vm: engine.VmState, children: [Child;4], generation: u64 }
+record Owner { peer: stream.Capture, prefix: stream.Capture, vm: engine.VmState, children: [Child;4], generation: u64 }
 
 fn vacant() -> (result: Child) {
     return Child { active: false, cancelled: false, terminal: false, generation: 0,
@@ -245,7 +245,7 @@ fn initialize(dec: loader.DecodeResult, binding: Binding, caps: cap.CapabilityEn
 }
 
 fn own(init: engine.VmState) -> (result: Owner) {
-    return Owner { prefix: stream.failure(0), vm: init, children: [vacant();4], generation: 0 };
+    return Owner { peer: stream.failure(0), prefix: stream.failure(0), vm: init, children: [vacant();4], generation: 0 };
 }
 
 fn run(image: [byte; up_to 4096], binding: Binding, caps: cap.CapabilityEnv,
@@ -292,4 +292,20 @@ fn begin(o: Owner, inst: bc.InstrDef, binding: Binding, request: proc.ProcessReq
     let obs: args.Span = values.observation(reserved,start.observation,stdout,stderr);
     if !obs.ok { return refuse(owned,inst,true); }
     return commit(owned,inst,values.pack(obs.pool,5,[token,types.bool_value(start.has_handle),obs.value]));
+}
+
+// Do not expose adapter stdout (the private receipt) as target output.
+fn project(slot: u64, o: Owner, c: Child, inst: bc.InstrDef, obs: proc.ProcessObservation,
+           data: stream.Capture, complete: bool) -> (result: Owner) {
+    if data.error != 0 { return refuse(save(o,slot,c),inst,true); }
+    let a: u64 = select(data.stdout.len > c.stdout.limit,c.stdout.limit,data.stdout.len);
+    let b: u64 = select(data.stderr.len > c.stderr.limit,c.stderr.limit,data.stderr.len);
+    let prior_out: bool = data.stdout_truncated || data.stdout.len > a;
+    let prior_err: bool = data.stderr_truncated || data.stderr.len > b;
+    let visible: proc.ProcessObservation = proc.ProcessObservation { ..obs,
+        stdout: data.stdout[0..a], stderr: data.stderr[0..b],
+        stdout_truncated: prior_out, stderr_truncated: prior_err,
+        exit_code: select(complete && !data.signalled,data.code as i64,0),
+        has_exit_code: complete && !data.signalled, success: complete && !data.signalled && data.code == 0 };
+    return report(o,slot,c,inst,visible);
 }

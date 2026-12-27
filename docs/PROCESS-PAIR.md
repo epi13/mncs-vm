@@ -43,3 +43,29 @@ explicit stop after both first observations, 9 an invalid completion and
 10 the polling bound. A stopped pair may carry partial data. Only accept
 a complete result when cleaned is also true. Recreate the workspace on
 retry. The standard process provider still captures 1024 bytes per pipe.
+
+## Bytecode guest profile
+
+Use mncs.vm.stream_host.v1.run_profile with paired=true and the same
+arguments as run. Bind a verified image to a fixed MNCS_PAIR adapter
+and an empty private working directory. The binding must grant start,
+cancel and reap. Observe requires its own permission. The ordinary run
+entry retains single-target behavior. The paired profile supports one
+batch per workspace and requires empty guest argv. Each guest supplies
+its own stdin, capture limits and deadline. The provider supplies the
+lane number and releases both children after the second admitted start.
+A synchronous run, a third start or a reap before rendezvous is refused.
+A guest may cancel and reap an unmatched first start.
+
+Observation advances each live lane by at most one window. Reap services
+both lanes until the requested lane reaches EOF, then verifies its private
+receipt. The other child remains owned until its own reap or session
+cleanup. Guest observations expose the request-limited prefix and target
+exit code. The adapter receipt stays private. Resource reservations,
+generation checks and cleanup use the same process_host owner as the
+single-target profile. Give the outer interpreter sufficient step budget
+for the bounded transport loop and cleanup.
+
+For the direct stream_pair API, error 11 means an adapter exited before
+acknowledged EOF. A lane with a legitimate nonzero target exit still
+requires a successful adapter receipt.

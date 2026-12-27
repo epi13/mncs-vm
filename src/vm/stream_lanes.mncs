@@ -1,0 +1,145 @@
+mncs 0.19;
+module mncs.vm.stream_lanes.v1;
+use mncs.vm.process_host.v1 as host;
+use mncs.vm.process_stream.v1 as stream;
+use mncs.vm.stream_pair.v1 as pair;
+use mncs.vm.process_values.v1 as values;
+use mncs.vm.types.v1 as types;
+use mncs.vm.bytecode.v1 as bc;
+use mncs.std.process.v1 as proc;
+
+// A private workspace is consumed by exactly two starts. Lane selection
+// belongs to the provider and is never taken from an untrusted guest.
+fn dispatch(p: bc.VmProgram, o: host.Owner, inst: bc.InstrDef, binding: host.Binding,
+            program: [byte; up_to 1024], cwd: [byte; up_to 1024]) -> (result: host.Owner)
+    capability process_capability
+    capability fs_root
+    effect process_run authorized_by process_capability
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let paid: host.Owner = host.authorize(p,o,inst,binding);
+    if paid.vm.halted { return paid; }
+    let arg: types.VmValue = host.argument(p,paid.vm,inst);
+    if inst.aux2 >= 34 {
+        let slot: u64 = host.find(paid.children,arg.scalar);
+        if arg.kind != 9 || arg.scalar == 0 || slot >= 2 { return host.refuse(paid,inst,true); }
+        return lifecycle(paid,slot,inst);
+    }
+    if inst.aux2 != 33 || o.generation >= 2 { return host.refuse(paid,inst,true); }
+    let launch: values.Launch = values.decode(o.vm.pool,arg);
+    let req: proc.ProcessRequest = launch.request;
+    if !launch.valid || req.program != program || req.current_dir != cwd || req.argv_count != 0 {
+        return host.refuse(paid,inst,true);
+    }
+    if o.generation == 0 {
+        if fs_list_count() != 0 { return host.refuse(paid,inst,true); }
+        let left: u64 = pair.prepare(48);
+        let right: u64 = pair.prepare(49);
+        if left != 4 || right != 8 { return host.refuse(paid,inst,true); }
+    }
+    if o.generation == 1 && (!o.children[0].active || o.children[0].cancelled || fs_list_count() != 8) {
+        return host.refuse(paid,inst,true);
+    }
+    let tag: byte = (48 + o.generation) as byte;
+    let started: host.Owner = host.begin(paid,inst,binding,
+        proc.ProcessRequest { ..req, argv: [[tag]], argv_count: 1 },true);
+    if started.vm.halted || started.generation == 1 { return started; }
+    let go: [byte; up_to 64] = [103,111];
+    let signal: [byte; up_to 64] = [1];
+    let _gate: u64 = fs_create_file(go,signal);
+    if fs_list_count() != 9 { return host.halt(started,types.outcome_provider_failure(8,63)); }
+    return started;
+}
+
+fn current(o: host.Owner, slot: u64) -> (result: stream.Capture) {
+    return select(slot == 0,o.prefix,o.peer);
+}
+
+fn poll_lane(c: host.Child, lane: pair.Lane, prior: stream.Capture) -> (result: stream.Capture)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    if !c.active || c.cancelled { return prior; }
+    return pair.poll(lane,prior);
+}
+
+// Reaping a child must continue servicing the other pipe. A guest
+// observation makes just one pass and never waits for another window.
+fn pump(o: host.Owner, slot: u64, wait: bool) -> (result: host.Owner)
+    capability process_capability
+    capability fs_root
+    effect process_run authorized_by process_capability
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let failed: host.Owner = host.halt(o,types.outcome_provider_failure(8,64));
+    if o.generation != 2 || fs_list_count() != 9 { return failed; }
+    let a: pair.Lane = pair.locate(48);
+    let b: pair.Lane = pair.locate(49);
+    if !pair.ready(a) || !pair.ready(b) { return failed; }
+    iterate i up_to 512 carrying s: host.Owner = o {
+        if fs_list_count() != 9 { return failed; }
+        let x: stream.Capture = poll_lane(s.children[0],a,s.prefix);
+        let y: stream.Capture = poll_lane(s.children[1],b,s.peer);
+        if x.error != 0 || y.error != 0 { return failed; }
+        let updated: host.Owner = host.Owner { ..s, prefix: x, peer: y };
+        if !wait || current(updated,slot).rounds > 0 { return updated; }
+        if x.windows == s.prefix.windows && y.windows == s.peer.windows {
+            let seen: proc.ProcessObservation = proc.observe(s.children[slot].handle);
+            if seen.launcher_reaped { return failed; }
+            let peer: u64 = 1-slot;
+            let other: host.Child = s.children[peer];
+            if other.active && !other.cancelled && current(updated,peer).rounds == 0 {
+                let sibling: proc.ProcessObservation = proc.observe(other.handle);
+                if sibling.launcher_reaped { return failed; }
+            }
+        }
+        next s = updated;
+    }
+    return failed;
+}
+
+fn lifecycle(o: host.Owner, slot: u64, inst: bc.InstrDef) -> (result: host.Owner)
+    capability process_capability
+    capability fs_root
+    effect process_run authorized_by process_capability
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let c: host.Child = o.children[slot];
+    if inst.aux2 == 35 {
+        let stop: proc.ProcessObservation = proc.cancel(c.handle);
+        return host.project(slot,o,host.Child { ..c, cancelled: true },inst,stop,current(o,slot),false);
+    }
+    if c.cancelled || o.generation < 2 {
+        if inst.aux2 == 34 {
+            let state: proc.ProcessObservation = proc.observe(c.handle);
+            return host.project(slot,o,c,inst,state,current(o,slot),false);
+        }
+        if !c.cancelled { return host.refuse(o,inst,true); }
+        let stopped: proc.ProcessObservation = proc.reap(c.handle);
+        let closed: host.Child = host.Child { ..c, active: false };
+        if !stopped.launcher_reaped || !stopped.has_cleanup_result || !stopped.cleanup_complete {
+            return host.refuse(host.save(o,slot,closed),inst,true);
+        }
+        return host.project(slot,o,closed,inst,stopped,current(o,slot),false);
+    }
+    let updated: host.Owner = pump(o,slot,inst.aux2 == 36);
+    if updated.vm.halted { return updated; }
+    let data: stream.Capture = current(updated,slot);
+    if inst.aux2 == 34 {
+        let seen: proc.ProcessObservation = proc.observe(c.handle);
+        if seen.launcher_reaped {
+            return host.project(slot,updated,c,inst,seen,pair.finish(seen,data),true);
+        }
+        return host.project(slot,updated,c,inst,seen,data,false);
+    }
+    let done: proc.ProcessObservation = proc.reap(c.handle);
+    return host.project(slot,updated,host.Child { ..c, active: false },inst,done,pair.finish(done,data),true);
+}
