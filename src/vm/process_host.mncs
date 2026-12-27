@@ -9,6 +9,7 @@ use mncs.vm.bytecode.v1 as bc;
 use mncs.vm.arguments.v1 as args;
 use mncs.vm.process_values.v1 as values;
 use mncs.std.process.v1 as proc;
+use mncs.vm.process_stream.v1 as stream;
 
 // The provider token never becomes a VM value. A generation is meaningful
 // only within one run, which accepts no handle-valued input from its caller.
@@ -23,7 +24,7 @@ record Child {
     stderr: values.Capture
 }
 
-record Owner { vm: engine.VmState, children: [Child;4], generation: u64 }
+record Owner { prefix: stream.Capture, vm: engine.VmState, children: [Child;4], generation: u64 }
 
 fn vacant() -> (result: Child) {
     return Child { active: false, cancelled: false, terminal: false, generation: 0,
@@ -244,7 +245,7 @@ fn initialize(dec: loader.DecodeResult, binding: Binding, caps: cap.CapabilityEn
 }
 
 fn own(init: engine.VmState) -> (result: Owner) {
-    return Owner { vm: init, children: [vacant();4], generation: 0 };
+    return Owner { prefix: stream.failure(0), vm: init, children: [vacant();4], generation: 0 };
 }
 
 fn run(image: [byte; up_to 4096], binding: Binding, caps: cap.CapabilityEnv,

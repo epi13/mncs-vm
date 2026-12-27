@@ -102,11 +102,43 @@ fn before_reap(live: bool, handle: proc.ProcessHandle) -> (result: Capture)
     effect fs_write authorized_by fs_root
 {
     if !live { return failure(0); }
-    iterate i up_to 9 carrying prefix: Capture = failure(0) {
+    return drain(handle,failure(0));
+}
+
+// A nonzero rounds field is a terminal EOF acknowledgement. Otherwise
+// each accepted window contains exactly 1024 additional retained bytes.
+fn cursor(prefix: Capture) -> (result: u64) {
+    return (prefix.stdout.len + prefix.stderr.len) >> 10;
+}
+
+fn drain(handle: proc.ProcessHandle, prior: Capture) -> (result: Capture)
+    capability process_capability
+    capability fs_root
+    effect process_run authorized_by process_capability
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    iterate i up_to 9 carrying prefix: Capture = prior {
         if prefix.error != 0 || prefix.rounds > 0 { return prefix; }
-        next prefix = consume(handle,i,prefix);
+        next prefix = consume(handle,cursor(prefix),prefix);
     }
     return prefix;
+}
+
+// A guest poll never waits for a producer to fill its next window.
+fn poll(prior: Capture) -> (result: Capture)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    if prior.error != 0 || prior.rounds > 0 { return prior; }
+    let round: u64 = cursor(prior);
+    let count: u64 = fs_list_count();
+    if count < 4 + 2 * round { return prior; }
+    if count != 4 + 2 * round { return failure(12); }
+    return acknowledge(round,prior);
 }
 
 fn extends_prefix(old: Capture, fresh: Capture) -> (result: bool) {

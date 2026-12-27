@@ -120,12 +120,18 @@ fn lifecycle(o: host.Owner, inst: bc.InstrDef, token: types.VmValue) -> (result:
     }
     if inst.aux2 == 34 {
         let seen: proc.ProcessObservation = proc.observe(c.handle);
-        let prefix: stream.Capture = available();
-        return project(o,c,inst,seen,prefix,false);
+        if c.cancelled { return project(o,c,inst,seen,o.prefix,false); }
+        if seen.launcher_reaped {
+            if o.prefix.rounds == 0 { return host.refuse(o,inst,true); }
+            let final: stream.Capture = stream.finish(seen,o.prefix,0,true);
+            return project(o,c,inst,seen,final,true);
+        }
+        let prefix: stream.Capture = stream.poll(o.prefix);
+        return project(host.Owner { ..o, prefix: prefix },c,inst,seen,prefix,false);
     }
     if inst.aux2 == 35 {
         let stopped: proc.ProcessObservation = proc.cancel(c.handle);
-        let prefix: stream.Capture = available();
+        let prefix: stream.Capture = o.prefix;
         return project(o,host.Child { ..c, cancelled: true },inst,stopped,prefix,false);
     }
     if c.cancelled {
@@ -134,9 +140,9 @@ fn lifecycle(o: host.Owner, inst: bc.InstrDef, token: types.VmValue) -> (result:
         if !stopped.launcher_reaped || !stopped.has_cleanup_result || !stopped.cleanup_complete {
             return host.refuse(host.save(o,0,closed),inst,true);
         }
-        return project(o,closed,inst,stopped,available(),false);
+        return project(o,closed,inst,stopped,o.prefix,false);
     }
-    let prefix: stream.Capture = stream.before_reap(true,c.handle);
+    let prefix: stream.Capture = stream.drain(c.handle,o.prefix);
     if prefix.error != 0 {
         let _stop: proc.ProcessObservation = proc.cancel(c.handle);
         let _closed: proc.ProcessObservation = proc.reap(c.handle);
@@ -145,15 +151,4 @@ fn lifecycle(o: host.Owner, inst: bc.InstrDef, token: types.VmValue) -> (result:
     let done: proc.ProcessObservation = proc.reap(c.handle);
     let data: stream.Capture = stream.finish(done,prefix,0,true);
     return project(o,host.Child { ..c, active: false },inst,done,data,true);
-}
-
-// The first barrier remains stable until reap. Observation does not wait
-// for a slow target, and cancellation never waits for a new barrier.
-fn available() -> (result: stream.Capture)
-    capability fs_root
-    effect fs_list authorized_by fs_root
-    effect fs_read authorized_by fs_root
-{
-    if fs_list_count() == 4 { return stream.snapshot(4); }
-    return stream.failure(0);
 }

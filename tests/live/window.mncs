@@ -84,3 +84,38 @@ fn stop(
     let _cancel: proc.ProcessObservation = proc.cancel(started.handle);
     return proc.reap(started.handle);
 }
+
+fn progress(
+    program: [byte; up_to 1024],
+    arg0: [byte; up_to 1024],
+    cwd: [byte; up_to 1024],
+    deadline_ms: u64
+) -> (result: proc.ProcessObservation)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let req: proc.ProcessRequest = proc.ProcessRequest {
+        program: program,
+        argv: [arg0],
+        argv_count: 1,
+        current_dir: cwd,
+        environment: [],
+        environment_count: 0,
+        resources: default_envelope(),
+        stdin: [98],
+        stdin_chunks: [],
+        stdin_chunk_count: 0,
+        stdout_limit: 1024,
+        stderr_limit: 1024,
+        deadline_ms: deadline_ms
+    };
+    let started: proc.ProcessStartResult = proc.start(req);
+    if !started.has_handle {
+        return started.observation;
+    }
+    let _seen: proc.ProcessObservation = proc.observe(started.handle);
+    let second: proc.ProcessObservation = proc.observe(started.handle);
+    let third: proc.ProcessObservation = proc.observe(started.handle);
+    let _done: proc.ProcessObservation = proc.reap(started.handle);
+    return third;
+}

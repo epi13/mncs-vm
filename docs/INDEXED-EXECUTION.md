@@ -293,10 +293,14 @@ function lifecycle. The provider grant and fs_root must match them.
 
 With observe allowed, collect returned [1,3,17,1,1024,1024,1,1].
 The fields report status, guest effects, exit code and presence, stream
-lengths, launcher reap and cleanup. Observe returns the available stable
-first prefix without waiting for output. Reap consumes and acknowledges
-all windows. Cancellation releases the child without requiring further
-output. The stop fixture must report cancelled (2), four guest effects,
-no exit code and both cleanup fields. Prefix sizes can vary with scheduling.
-Denying observe on collect returned [3,4] with cancellation and reap in the
-outer trace. Use process_host for multiple children without live bindings.
+lengths, launcher reap and cleanup. Each observe accepts at most one ready
+window, keeps earlier bytes if nothing is ready and never waits for a new
+window. Reap resumes at the saved cursor. Cancellation preserves the last
+acknowledged prefix. Denying observe returned [3,4] with confirmed cleanup.
+Use process_host for several children in one session.
+
+The progress entry (4608d06057e86f5bdc881ce0d5115c762d4f383827a297e6e38894e55a0e1026)
+returns its third observation after reaping. The compiler's concurrent
+check exercises it in two parallel sessions with independent exact grants.
+Each session owns one workspace. The VM keeps the provider prefix outside
+the guest value pool. Guest observations retain their declared bounds.
