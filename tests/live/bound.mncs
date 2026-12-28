@@ -120,3 +120,31 @@ fn direct(image: [byte; up_to 4096], pin: [byte;32], program: [byte; up_to 1024]
     if done.outcome.kind != 0 || !done.has_returned { return [done.outcome.kind,done.usage.effects]; }
     return [0,done.usage.effects,done.returned.scalar];
 }
+
+fn automatic(image: [byte; up_to 4096], pin: [byte;32], program: [byte; up_to 1024],
+    cwd: [byte; up_to 1024], allow: bool) -> (result: [u64; up_to 8])
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let binding: host.Binding = host.Binding { digest: pin, allowed: [allow,false,false,false,false] };
+    let caps: cap.CapabilityEnv = cap.cap_env_grant(cap.cap_env_empty(),8);
+    let done: engine.VmState = host.run(image,binding,caps,program,[45],cwd,10000,types.default_envelope());
+    if done.outcome.kind != 0 || !done.has_returned { return [done.outcome.kind,done.usage.effects]; }
+    return [0,done.usage.effects,done.returned.scalar];
+}
+
+fn automatic_pages(image: [byte; up_to 4096], pin: [byte;32], program: [byte; up_to 1024],
+    cwd: [byte; up_to 1024], allow: bool) -> (result: [u64; up_to 8])
+    capability process_capability
+    capability fs_root
+    effect process_run authorized_by process_capability
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let binding: host.Binding = host.Binding { digest: pin, allowed: [allow,false,false,false,false] };
+    let caps: cap.CapabilityEnv = cap.cap_env_grant(cap.cap_env_empty(),8);
+    let done: engine.VmState = provider.run(image,binding,caps,program,[45],cwd,10000,types.default_envelope());
+    if done.outcome.kind != 0 || !done.has_returned { return [done.outcome.kind,done.usage.effects]; }
+    return [0,done.usage.effects,done.returned.scalar];
+}

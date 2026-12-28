@@ -1,0 +1,52 @@
+mncs 0.19;
+
+// Both calls share a grant and limits but return different record types.
+module mncs.vm.live.mixed;
+
+use mncs.std.process.v1 as proc;
+
+fn default_envelope() -> (result: proc.ProcessResourceEnvelope) {
+    return proc.ProcessResourceEnvelope {
+        memory_high_bytes: 0,
+        memory_max_bytes: 0,
+        swap_max_bytes: 0,
+        has_swap_max: false,
+        process_max: 0
+    };
+}
+
+fn collect(
+    program: [byte; up_to 1024],
+    arg0: [byte; up_to 1024],
+    cwd: [byte; up_to 1024],
+    deadline_ms: u64
+) -> (result: u64)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let req: proc.ProcessRequest = proc.ProcessRequest {
+        program: program,
+        argv: [arg0],
+        argv_count: 1,
+        current_dir: cwd,
+        environment: [],
+        environment_count: 0,
+        resources: default_envelope(),
+        stdin: [97],
+        stdin_chunks: [],
+        stdin_chunk_count: 0,
+        stdout_limit: 1024,
+        stderr_limit: 1024,
+        deadline_ms: deadline_ms
+    };
+    let flat: proc.ProcessResult = proc.run(req);
+    let nested: proc.ProcessCapture = proc.capture(req);
+    if flat.stdout.len != 1024 || flat.stderr.len != 1024 { return 1; }
+    if nested.stdout.len != 1 || nested.stderr.len != 1 { return 2; }
+    let out: [byte; up_to 4096] = nested.stdout[0];
+    let err: [byte; up_to 4096] = nested.stderr[0];
+    if out.len != 1024 || err.len != 1024 { return 3; }
+    if flat.stdout[1023] != out[1023] || flat.stderr[1023] != err[1023] { return 4; }
+    if !flat.stdout_truncated || !nested.stderr_truncated { return 5; }
+    return (out[1023] as u64)*256 + (err[1023] as u64);
+}

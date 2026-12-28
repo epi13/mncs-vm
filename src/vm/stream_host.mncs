@@ -92,8 +92,7 @@ fn run_width(image: [byte; up_to 4096], binding: host.Binding, caps: cap.Capabil
     return execute(image,binding,caps,program,arg,cwd,deadline,limits,width,false);
 }
 
-// Only bind a pinned guest whose process_run result is ProcessCapture.
-// Compact bytecode does not carry the nominal result schema.
+// Explicit compatibility entry for legacy untagged capture images.
 fn run_capture(image: [byte; up_to 4096], binding: host.Binding, caps: cap.CapabilityEnv,
        program: [byte; up_to 1024], arg: [byte; up_to 1024], cwd: [byte; up_to 1024],
        deadline: u64, limits: types.ResourceEnvelope) -> (result: engine.VmState)
@@ -140,7 +139,7 @@ fn advance(p: bc.VmProgram, o: host.Owner, binding: host.Binding, program: [byte
     let block: bc.BlockDef = p.blocks[f.block_index];
     if f.ip < block.instr_count {
         let inst: bc.InstrDef = p.instrs[block.instr_start+f.ip];
-        if inst.opcode == 31 && paged { return capture(p,o,inst,binding,program,cwd); }
+        if inst.opcode == 31 && (paged || (width == 1 && inst.intent == 8)) { return capture(p,o,inst,binding,program,cwd); }
         if inst.opcode == 31 && width != 1 { return lanes.dispatch(p,o,inst,binding,program,cwd,width); }
         if inst.opcode == 31 { return dispatch(p,o,inst,binding,program,cwd); }
         if inst.opcode == 32 { return host.halt(o,types.outcome_unsupported(32)); }

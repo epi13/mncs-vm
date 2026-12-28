@@ -122,7 +122,7 @@ fn invoke(o: Owner, inst: bc.InstrDef, arg: types.VmValue, binding: Binding) -> 
 
 // A malformed cancel/reap must not spend the last cleanup credit.
 fn consumes_reserve(p: bc.VmProgram, o: Owner, inst: bc.InstrDef) -> (result: bool) {
-    if inst.aux != 8 || (inst.aux2 != 36 && inst.aux2 != 35)
+    if inst.intent != 0 || inst.aux != 8 || (inst.aux2 != 36 && inst.aux2 != 35)
         || inst.arg_count != 1 || inst.arg_start >= p.arg_slot_count { return false; }
     let f: engine.VmFrame = o.vm.frames[o.vm.frame_depth-1];
     let slots: u64 = p.functions[f.fn_index].slot_count;
@@ -150,6 +150,8 @@ fn authorize(p: bc.VmProgram, o: Owner, inst: bc.InstrDef, b: Binding) -> (resul
     let paid: Owner = Owner { ..o, vm: engine.VmState { ..st, usage: e.usage } };
     if !e.ok { return halt(paid,e.outcome); }
     if inst.aux != 8 || !cap.cap_is_granted(st.caps,8) || op < 32 || op > 36 { return refuse(paid,inst,false); }
+    // Only process_run admits a nested ProcessCapture result.
+    if inst.intent != 0 && !(op == 32 && inst.intent == 8) { return refuse(paid,inst,true); }
     if !b.allowed[op-32] { return refuse(paid,inst,false); }
     let frame: engine.VmFrame = st.frames[st.frame_depth-1];
     let slots: u64 = p.functions[frame.fn_index].slot_count;
@@ -209,7 +211,7 @@ fn step_profile(p: bc.VmProgram, o: Owner, b: Binding, paged: bool, program: [by
     let block: bc.BlockDef = p.blocks[f.block_index];
     if f.ip < block.instr_count {
         let inst: bc.InstrDef = p.instrs[block.instr_start+f.ip];
-        if inst.opcode == 31 && paged { return capture(p,o,inst,b,program,cwd); }
+        if inst.opcode == 31 && (paged || inst.intent == 8) { return capture(p,o,inst,b,program,cwd); }
         if inst.opcode == 31 { return dispatch(p,o,inst,b); }
         if inst.opcode == 32 { return halt(o,types.outcome_unsupported(32)); }
     }
@@ -284,7 +286,7 @@ fn run(image: [byte; up_to 4096], binding: Binding, caps: cap.CapabilityEnv,
     return execute(image,binding,caps,program,arg,cwd,deadline,limits,false);
 }
 
-// The trusted image binding selects the nested ProcessCapture result ABI.
+// Explicit compatibility entry for legacy untagged capture images.
 fn run_capture(image: [byte; up_to 4096], binding: Binding, caps: cap.CapabilityEnv,
        program: [byte; up_to 1024], arg: [byte; up_to 1024], cwd: [byte; up_to 1024],
        deadline: u64, limits: types.ResourceEnvelope) -> (result: engine.VmState)

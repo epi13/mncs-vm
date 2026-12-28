@@ -307,13 +307,16 @@ the guest value pool. Guest observations retain their declared bounds.
 
 ### Compiled ProcessCapture
 
-Use mncs.vm.stream_host.v1.run_capture(image, binding, caps, program, arg,
-cwd, deadline, limits) for a pinned program that uses the standard
-mncs.std.process.v1.capture wrapper once. The signature matches run.
-Select the entry point together with the trusted image digest. Both
-ProcessResult and ProcessCapture use operation 32 and compact bytecode
-omits the nominal result schema. Never infer this choice from requested
-lengths or allow an untrusted caller to supply the expected digest.
+The compiler selects the result ABI for each operation 32 instruction.
+Instruction intent 0 denotes ProcessResult and 8 denotes ProcessCapture.
+Both row formats authenticate this field in the sealed image. The VM
+rejects unknown process intents and nonzero intents on lifecycle calls.
+Never infer the result from the requested lengths. Pin the reviewed image
+independently of the caller. Deploy this VM before admitting tagged images.
+
+Use mncs.vm.stream_host.v1.run for a pinned guest making one call via
+the live adapter. Older untagged capture images require the explicit
+run_capture entry. Recompile mixed guests with the updated compiler.
 
 The operator grants slot 32, a fixed live adapter and a fresh private
 workspace. The guest receives no filesystem grant. Each output limit must
@@ -332,9 +335,10 @@ Use the compiler's tools/process_runtime/check_pages.py to reproduce it.
 
 ### Direct multi-page capture
 
-mncs.vm.process_host.v1.run_capture takes the same arguments as run.
-Use it with a trusted image digest for a guest returning ProcessCapture
-from operation 32. Grant the target executable directly. This path needs
+mncs.vm.process_host.v1.run accepts both result schemas in one pinned
+guest. The mixed fixture calls run and capture with equal limits and reads
+the final byte from each representation. Use run_capture only for legacy
+images whose operation 32 calls all return ProcessCapture. Grant the target executable directly. This path needs
 only process_capability and calls the standard capture provider. It checks
 the request's program and current directory against the host inputs.
 The provider supplies exit, timeout and truncation results unchanged.
@@ -347,7 +351,6 @@ Oversized aggregate reservations halt before launch. Nested page
 descriptors are contiguous, with separate byte spans in the pool.
 An empty stream has no descriptors. Only the final page may be short.
 
-Use stream_host.run_capture for the live workspace adapter. The direct
+Use stream_host.run for the live workspace adapter. The direct
 entry returns completed captures. It does not expose incremental lifecycle
-windows. Compact images still require the operator to select the result
-schema when pinning the image.
+windows.
