@@ -195,3 +195,20 @@ test short_callable_table_cannot_bypass_structure_checks() -> (result: TestResul
     let second: bc.VerifyResult = bc.verify_program(bc.VmProgram { ..p, blocks: replace(p.blocks,1,b) });
     return from_assertion(equals_bool(true,!first.ok && first.detail_code == 8 && !second.ok && second.detail_code == 10,20810));
 }
+
+test repeated_sequence_alias_and_bounds() -> (result: TestResult) {
+    let p: bc.VmProgram = build_add3_program();
+    let v: types.VmValue = types.int_value(64,false,73);
+    let st: engine.VmState = engine.init_state(p,0,[v,v,v],types.default_envelope(),cap.cap_env_empty(),cap.provider_table_empty());
+    let inst: bc.InstrDef = bc.InstrDef { ..bc.blank_instr(), opcode: 19, op_code: 1, dst: 0,
+        arg_start: 0, arg_count: 1, aux: 3, aux2: 4096, imm_u64: 1025 };
+    let good: engine.VmState = engine.exec_instruction(p,st,0,st.frames[0],inst);
+    let seq: types.VmValue = good.frames[0].slots[0];
+    let bad: engine.VmState = engine.exec_instruction(p,st,0,st.frames[0],bc.InstrDef { ..inst, imm_u64: 4097 });
+    let missing: engine.VmState = engine.exec_instruction(p,st,0,st.frames[0],bc.InstrDef { ..inst, arg_count: 0 });
+    let full: engine.VmState = engine.VmState { ..st, pool: types.ValuePool { ..st.pool, len: types.pool_capacity()-1024 } };
+    let denied: engine.VmState = engine.exec_instruction(p,full,0,full.frames[0],inst);
+    return from_assertion(equals_bool(true,!good.halted && seq.pool_len == 1025 && seq.cells == 1026
+        && types.pool_at(good.pool,1024).scalar == 73 && bad.halted && missing.halted
+        && denied.outcome.kind == 6 && denied.pool.len == full.pool.len,20991));
+}

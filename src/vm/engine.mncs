@@ -198,6 +198,41 @@ record PoolBatchResult {
     ok: bool
 }
 
+// Long sequence literals carry one checked source slot and an immediate
+// count. Preserve the original value when the destination aliases the slot.
+fn repeat_sequence(prog: bc.VmProgram, st: VmState, top: u64, frame: VmFrame, inst: bc.InstrDef)
+    -> (result: VmState)
+{
+    let n: u64 = inst.imm_u64;
+    if inst.arg_count != 1 || inst.arg_start >= prog.arg_slot_count || n == 0 || n > 4096 || n > inst.aux2 {
+        return halt_with(st,types.outcome_program_failure(144));
+    }
+    let slot: u64 = prog.arg_slots[inst.arg_start];
+    if slot >= 256 || slot >= prog.functions[frame.fn_index].slot_count || !frame.slot_live[slot] {
+        return halt_with(st,types.outcome_program_failure(144));
+    }
+    let item: types.VmValue = frame.slots[slot];
+    if item.kind != inst.aux { return halt_with(st,types.outcome_program_failure(144)); }
+    if st.pool.len > types.pool_capacity()-n || item.cells > (18446744073709551614 / n) {
+        return halt_with(st,types.outcome_budget_exhausted(2));
+    }
+    let v: types.VmValue = types.sequence_value(inst.aux,inst.aux2,st.pool.len,n,n*item.cells);
+    iterate i up_to 4 carrying buf: types.ValuePool = st.pool {
+        if i*1024 >= n { return commit_slot_and_advance(st,top,frame,inst.dst,v,buf); }
+        next buf = repeat_chunk(buf,item,n-i*1024);
+    }
+    return commit_slot_and_advance(st,top,frame,inst.dst,v,buf);
+}
+
+fn repeat_chunk(p: types.ValuePool, item: types.VmValue, remaining: u64) -> (result: types.ValuePool) {
+    iterate i up_to 1024 carrying buf: types.ValuePool = p {
+        if i >= remaining { return buf; }
+        let pushed: types.PoolAllocResult = types.pool_push(buf,item);
+        next buf = pushed.pool;
+    }
+    return buf;
+}
+
 fn push_arg_slots_to_pool(
     pool: types.ValuePool,
     prog: bc.VmProgram,
@@ -497,6 +532,8 @@ fn exec_instruction(prog: bc.VmProgram, st: VmState, top_idx: u64, frame: VmFram
 
     // 19: SequenceConstruct
     if op == 19 {
+        if inst.op_code == 1 { return repeat_sequence(prog,st,top_idx,frame,inst); }
+        if inst.op_code != 0 || inst.arg_count > 64 { return halt_with(st,types.outcome_program_failure(144)); }
         let b: PoolBatchResult = push_arg_slots_to_pool(st.pool, prog, frame, inst.arg_start, inst.arg_count);
         if !b.ok { return halt_with(st, types.outcome_budget_exhausted(2)); }
         let v: types.VmValue = types.sequence_value(inst.aux, inst.aux2, b.offset, inst.arg_count, b.total_cells);
