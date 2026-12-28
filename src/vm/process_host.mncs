@@ -178,11 +178,38 @@ fn advance(p: bc.VmProgram, o: Owner, b: Binding) -> (result: Owner)
     capability process_capability
     effect process_run authorized_by process_capability
 {
+    return step_profile(p,o,b,false,[],[]);
+}
+
+fn capture(p: bc.VmProgram, o: Owner, inst: bc.InstrDef, b: Binding,
+           program: [byte; up_to 1024], cwd: [byte; up_to 1024]) -> (result: Owner)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let paid: Owner = authorize(p,o,inst,b);
+    if paid.vm.halted { return paid; }
+    if inst.aux2 != 32 { return refuse(paid,inst,false); }
+    let launch: values.Launch = values.decode_limits(o.vm.pool,argument(p,o.vm,inst),types.pool_capacity());
+    let req: proc.ProcessRequest = launch.request;
+    if !launch.valid || req.program != program || req.current_dir != cwd { return refuse(paid,inst,true); }
+    let a: u64 = req.stdout_limit;
+    let z: u64 = req.stderr_limit;
+    let cells: u64 = 9 + a + z + (a+4095)/4096 + (z+4095)/4096;
+    if o.vm.pool.len + cells > types.pool_capacity() { return halt(paid,types.outcome_budget_exhausted(2)); }
+    let result_data: proc.ProcessCapture = proc.capture(req);
+    return commit(paid,inst,values.captured(o.vm.pool,result_data,a,z));
+}
+
+fn step_profile(p: bc.VmProgram, o: Owner, b: Binding, paged: bool, program: [byte; up_to 1024], cwd: [byte; up_to 1024]) -> (result: Owner)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
     let st: engine.VmState = o.vm;
     let f: engine.VmFrame = st.frames[st.frame_depth-1];
     let block: bc.BlockDef = p.blocks[f.block_index];
     if f.ip < block.instr_count {
         let inst: bc.InstrDef = p.instrs[block.instr_start+f.ip];
+        if inst.opcode == 31 && paged { return capture(p,o,inst,b,program,cwd); }
         if inst.opcode == 31 { return dispatch(p,o,inst,b); }
         if inst.opcode == 32 { return halt(o,types.outcome_unsupported(32)); }
     }
@@ -254,12 +281,31 @@ fn run(image: [byte; up_to 4096], binding: Binding, caps: cap.CapabilityEnv,
     capability process_capability
     effect process_run authorized_by process_capability
 {
+    return execute(image,binding,caps,program,arg,cwd,deadline,limits,false);
+}
+
+// The trusted image binding selects the nested ProcessCapture result ABI.
+fn run_capture(image: [byte; up_to 4096], binding: Binding, caps: cap.CapabilityEnv,
+       program: [byte; up_to 1024], arg: [byte; up_to 1024], cwd: [byte; up_to 1024],
+       deadline: u64, limits: types.ResourceEnvelope) -> (result: engine.VmState)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    return execute(image,binding,caps,program,arg,cwd,deadline,limits,true);
+}
+
+fn execute(image: [byte; up_to 4096], binding: Binding, caps: cap.CapabilityEnv,
+       program: [byte; up_to 1024], arg: [byte; up_to 1024], cwd: [byte; up_to 1024],
+       deadline: u64, limits: types.ResourceEnvelope, paged: bool) -> (result: engine.VmState)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
     let dec: loader.DecodeResult = loader.decode_bytecode(image);
     let p: bc.VmProgram = dec.program;
     let start: Owner = own(initialize(dec,binding,caps,program,arg,cwd,deadline,limits));
     iterate i up_to 1024 carrying o: Owner = start {
         if o.vm.halted || o.vm.frame_depth == 0 { return cleanup(o); }
-        next o = advance(p,o,binding);
+        next o = step_profile(p,o,binding,paged,program,cwd);
     }
     if o.vm.halted { return cleanup(o); }
     return cleanup(halt(o,types.outcome_budget_exhausted(0)));

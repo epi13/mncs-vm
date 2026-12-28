@@ -329,3 +329,25 @@ Lifecycle observations retain their original 1024-byte bounds.
 The compiled fixture tests/live/pages.mncs indexes the last byte of
 2048-byte stdout and 4096-byte stderr. Its scalar result is 32767.
 Use the compiler's tools/process_runtime/check_pages.py to reproduce it.
+
+### Direct multi-page capture
+
+mncs.vm.process_host.v1.run_capture takes the same arguments as run.
+Use it with a trusted image digest for a guest returning ProcessCapture
+from operation 32. Grant the target executable directly. This path needs
+only process_capability and calls the standard capture provider. It checks
+the request's program and current directory against the host inputs.
+The provider supplies exit, timeout and truncation results unchanged.
+
+Each call preflights nine fields plus both requested byte limits and one
+descriptor per started 4096-byte page. These must fit the remaining
+12288-cell VM pool, including earlier arguments and results. At most three
+pages can fit on either stream. The two streams share the budget.
+Oversized aggregate reservations halt before launch. Nested page
+descriptors are contiguous, with separate byte spans in the pool.
+An empty stream has no descriptors. Only the final page may be short.
+
+Use stream_host.run_capture for the live workspace adapter. The direct
+entry returns completed captures. It does not expose incremental lifecycle
+windows. Compact images still require the operator to select the result
+schema when pinning the image.

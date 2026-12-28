@@ -80,3 +80,13 @@ test independent_capture_banks() -> (result: TestResult) {
         && values.text(end.pool,b.value).data == [0,255]
         && types.pool_at(end.pool,12287).scalar == 77,20906));
 }
+
+test capture_page_shape_and_limits() -> (result: TestResult) {
+    let p: types.ValuePool = types.pool_init();
+    let bad: args.Span = values.captured_pages(p,[[1],[2]],4097);
+    let zero: args.Span = values.captured_pages(p,[],0);
+    let empty: args.Span = values.captured_pages(p,[[]],4096);
+    let excess: args.Span = values.captured_pages(p,[[1,2]],1);
+    return from_assertion(equals_bool(true,!bad.ok && zero.ok && zero.value.pool_len == 0
+        && zero.pool.len == 0 && !empty.ok && !excess.ok,20992));
+}

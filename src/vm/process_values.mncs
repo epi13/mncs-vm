@@ -232,19 +232,53 @@ fn pages(p: types.ValuePool, data: [byte; up_to 4096]) -> (result: args.Span) {
     if p.len > types.pool_capacity()-data.len-1 {
         return args.Span { ok: false, pool: p, value: types.unit_value() };
     }
+    let buf: args.Span = page_bytes(p,data);
+    if !buf.ok { return buf; }
+    let item: types.PoolAllocResult = types.pool_push(buf.pool,buf.value);
+    return args.Span { ok: item.ok, pool: item.pool, value: types.sequence_value(7,1024,buf.pool.len,1,buf.value.cells) };
+}
+
+fn page_bytes(p: types.ValuePool, data: [byte; up_to 4096]) -> (result: args.Span) {
+    let v: types.VmValue = types.sequence_value(2,4096,p.len,data.len,data.len);
     iterate i up_to 4 carrying buf: types.ValuePool = p {
         let offset: u64 = i*1024;
-        if offset >= data.len { return wrap_page(buf,p.len,data.len); }
+        if offset >= data.len { return args.Span { ok: true, pool: buf, value: v }; }
         let end: u64 = select(offset+1024 > data.len,data.len,offset+1024);
         let item: args.Span = args.bytes(buf,data[offset..end],1024);
         if !item.ok { return item; }
         next buf = item.pool;
     }
-    return wrap_page(buf,p.len,data.len);
+    return args.Span { ok: true, pool: buf, value: v };
 }
 
-fn wrap_page(p: types.ValuePool, base: u64, n: u64) -> (result: args.Span) {
-    let page: types.VmValue = types.sequence_value(2,4096,base,n,n);
-    let item: types.PoolAllocResult = types.pool_push(p,page);
-    return args.Span { ok: item.ok, pool: item.pool, value: types.sequence_value(7,1024,p.len,1,page.cells) };
+// Reserve contiguous descriptors first. The bytes may span pool banks.
+fn captured_pages(p: types.ValuePool, data: [[byte; up_to 4096]; up_to 1024], limit: u64)
+    -> (result: args.Span)
+{
+    let bad: args.Span = args.Span { ok: false, pool: p, value: types.unit_value() };
+    if limit > types.pool_capacity() || data.len > 3 || data.len > (limit+4095)/4096 || p.len + data.len > types.pool_capacity() { return bad; }
+    let reserved: types.ValuePool = types.ValuePool { ..p, len: p.len+data.len };
+    iterate i up_to 3 carrying buf: types.ValuePool = reserved {
+        if i >= data.len {
+            return args.Span { ok: true, pool: buf, value: types.sequence_value(7,1024,p.len,data.len,buf.len-p.len) };
+        }
+        let page: [byte; up_to 4096] = data[i];
+        if page.len == 0 || (i+1 < data.len && page.len != 4096) || i*4096+page.len > limit { return bad; }
+        let item: args.Span = page_bytes(buf,page);
+        if !item.ok { return bad; }
+        next buf = types.pool_write(item.pool,p.len+i,item.value);
+    }
+    return args.Span { ok: true, pool: buf, value: types.sequence_value(7,1024,p.len,data.len,buf.len-p.len) };
+}
+
+fn captured(p: types.ValuePool, r: proc.ProcessCapture, a: u64, b: u64) -> (result: args.Span) {
+    let out: args.Span = captured_pages(p,r.stdout,a);
+    if !out.ok { return out; }
+    let err: args.Span = captured_pages(out.pool,r.stderr,b);
+    if !err.ok { return err; }
+    return pack(err.pool,8,[
+        types.int_value(64,true,r.exit_code as u64),types.bool_value(r.has_exit_code),
+        types.bool_value(r.success),types.bool_value(r.timed_out),out.value,err.value,
+        types.bool_value(r.stdout_truncated),types.bool_value(r.stderr_truncated),
+        types.int_value(64,false,r.duration_ms)]);
 }

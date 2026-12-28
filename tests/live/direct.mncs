@@ -1,0 +1,52 @@
+mncs 0.19;
+
+// The compiled guest consumes both final bytes beyond the observation prefix.
+module mncs.vm.live.direct;
+
+use mncs.std.process.v1 as proc;
+
+fn default_envelope() -> (result: proc.ProcessResourceEnvelope) {
+    return proc.ProcessResourceEnvelope {
+        memory_high_bytes: 0,
+        memory_max_bytes: 0,
+        swap_max_bytes: 0,
+        has_swap_max: false,
+        process_max: 0
+    };
+}
+
+fn collect(
+    program: [byte; up_to 1024],
+    arg0: [byte; up_to 1024],
+    cwd: [byte; up_to 1024],
+    deadline_ms: u64
+) -> (result: u64)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let req: proc.ProcessRequest = proc.ProcessRequest {
+        program: program,
+        argv: [arg0],
+        argv_count: 1,
+        current_dir: cwd,
+        environment: [],
+        environment_count: 0,
+        resources: default_envelope(),
+        stdin: [112],
+        stdin_chunks: [],
+        stdin_chunk_count: 0,
+        stdout_limit: 8195,
+        stderr_limit: 1025,
+        deadline_ms: deadline_ms
+    };
+    let data: proc.ProcessCapture = proc.capture(req);
+    if data.stdout.len != 3 || data.stderr.len != 1 { return 1; }
+    let x: [byte; up_to 4096] = data.stdout[0];
+    let y: [byte; up_to 4096] = data.stdout[1];
+    let z: [byte; up_to 4096] = data.stdout[2];
+    let err: [byte; up_to 4096] = data.stderr[0];
+    if x.len != 4096 || y.len != 4096 || z.len != 3 || err.len != 1025 { return 2; }
+    if !data.stdout_truncated || !data.stderr_truncated { return 3; }
+    if x[0] != 0 || x[4095] != 127 || y[0] != 1 || y[4095] != 127 || z[0] != 2 || err[1023] != 255 { return 4; }
+    return 1000 + (z[2] as u64);
+}
