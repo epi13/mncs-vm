@@ -1,0 +1,165 @@
+mncs 0.19;
+module mncs.vm.paged_host.v1;
+use mncs.vm.types.v1 as types;
+use mncs.vm.engine.v1 as engine;
+use mncs.vm.authority.v1 as cap;
+use mncs.vm.loader.v1 as loader;
+use mncs.vm.bytecode.v1 as bc;
+use mncs.vm.arguments.v1 as args;
+use mncs.vm.process_values.v1 as values;
+use mncs.vm.process_host.v1 as host;
+use mncs.std.process.v1 as proc;
+
+// A new snapshot owns its page descriptors. Its bytes share an append-only
+// reservation with flat observations and earlier snapshots of this child.
+fn pages(p: types.ValuePool, c: values.Capture, data: [[byte; up_to 4096]; up_to 1024])
+    -> (result: args.Span) {
+    let bad: args.Span = args.Span { ok: false, pool: p, value: types.unit_value() };
+    if p.len > types.pool_capacity() || c.base > p.len || c.limit > p.len -% c.base
+        || data.len > 3 || data.len+p.len > types.pool_capacity() { return bad; }
+    let n: u64 = proc.captured_length(data);
+    if n < c.seen || n > c.limit { return bad; }
+    let view: types.VmValue = types.sequence_value(7,1024,p.len,data.len,n+data.len);
+    let reserved: types.ValuePool = types.ValuePool { ..p, len: p.len+data.len };
+    iterate i up_to 3 carrying buf: types.ValuePool = reserved {
+        if i >= data.len { return args.Span { ok: true, pool: buf, value: view }; }
+        let page: [byte; up_to 4096] = data[i];
+        if page.len == 0 || (i+1 < data.len && page.len != 4096) { return bad; }
+        iterate j up_to 4 carrying block: types.ValuePool = buf {
+            let copied: args.Span = chunk(block,c,page,i,j);
+            if !copied.ok { return bad; }
+            next block = copied.pool;
+        }
+        let item: types.VmValue = types.sequence_value(2,4096,c.base+i*4096,page.len,page.len);
+        next buf = types.pool_write(block,p.len+i,item);
+    }
+    return args.Span { ok: true, pool: buf, value: view };
+}
+
+fn snapshot(p: types.ValuePool, c: host.Child, r: proc.ProcessPagedObservation) -> (result: args.Span) {
+    let out: args.Span = pages(p,c.stdout,r.stdout);
+    if !out.ok { return out; }
+    let err: args.Span = pages(out.pool,c.stderr,r.stderr);
+    if !err.ok { return err; }
+    return values.pack(err.pool,9,[
+        types.finite_value(1,values.status(r.status),0,0,0),
+        types.int_value(64,true,r.exit_code as u64),
+        types.bool_value(r.has_exit_code),
+        types.bool_value(r.success),
+        out.value,
+        err.value,
+        types.bool_value(r.stdout_truncated),
+        types.bool_value(r.stderr_truncated),
+        types.bool_value(r.output_exhausted),
+        types.bool_value(r.deadline_exceeded),
+        types.bool_value(r.cancellation_requested),
+        types.bool_value(r.cancellation_complete),
+        types.int_value(64,false,r.memory_high_events),
+        types.bool_value(r.has_memory_high_events),
+        types.int_value(64,false,r.memory_max_events),
+        types.bool_value(r.has_memory_max_events),
+        types.int_value(64,false,r.oom_events),
+        types.bool_value(r.has_oom_events),
+        types.int_value(64,false,r.oom_kill_events),
+        types.bool_value(r.has_oom_kill_events),
+        types.int_value(64,false,r.process_limit_events),
+        types.bool_value(r.has_process_limit_events),
+        types.int_value(64,false,r.memory_peak_bytes),
+        types.bool_value(r.has_memory_peak_bytes),
+        types.int_value(64,false,r.swap_peak_bytes),
+        types.bool_value(r.has_swap_peak_bytes),
+        types.int_value(64,false,r.process_peak),
+        types.bool_value(r.has_process_peak),
+        types.bool_value(r.containment_supported),
+        types.bool_value(r.tree_empty),
+        types.bool_value(r.has_tree_empty),
+        types.bool_value(r.launcher_reaped),
+        types.bool_value(r.cleanup_complete),
+        types.bool_value(r.has_cleanup_result),
+        types.bool_value(r.observation_complete),
+        types.int_value(64,false,r.duration_ms)
+    ]);
+}
+
+
+fn chunk(p: types.ValuePool, c: values.Capture, page: [byte; up_to 4096], i: u64, j: u64)
+    -> (result: args.Span) {
+    let empty: args.Span = args.Span { ok: true, pool: p, value: types.unit_value() };
+    iterate k up_to 1024 carrying row: types.ValuePool = p {
+        let off: u64 = j*1024+k;
+        if off >= page.len { return args.Span { ..empty, pool: row }; }
+        let pos: u64 = i*4096+off;
+        let old: types.VmValue = types.pool_at(row,c.base+pos);
+        if pos < c.seen && (old.kind != 2 || old.scalar != page[off] as u64) {
+            return args.Span { ..empty, ok: false };
+        }
+        next row = values.grow(row,c,pos,page[off]);
+    }
+    return args.Span { ..empty, pool: row };
+}
+
+fn report(o: host.Owner, slot: u64, inst: bc.InstrDef, r: proc.ProcessPagedObservation) -> (result: host.Owner) {
+    let c: host.Child = o.children[slot];
+    let terminal: bool = r.launcher_reaped && r.has_cleanup_result && r.cleanup_complete;
+    let updated: host.Owner = host.save(o,slot,host.Child { ..c, active: inst.aux2 != 36,
+        cancelled: c.cancelled || inst.aux2 == 35, terminal: terminal,
+        stdout: values.Capture { ..c.stdout, seen: proc.captured_length(r.stdout) },
+        stderr: values.Capture { ..c.stderr, seen: proc.captured_length(r.stderr) } });
+    if inst.aux2 == 36 && !terminal { return host.refuse(updated,inst,true); }
+    if o.vm.pool.len + 36 + r.stdout.len + r.stderr.len > types.pool_capacity() {
+        return host.halt(updated,types.outcome_budget_exhausted(2));
+    }
+    let span: args.Span = snapshot(o.vm.pool,c,r);
+    if !span.ok { return host.refuse(updated,inst,true); }
+    return host.commit(updated,inst,span);
+}
+
+fn step(p: bc.VmProgram, o: host.Owner, b: host.Binding, program: [byte; up_to 1024],
+        cwd: [byte; up_to 1024]) -> (result: host.Owner)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let f: engine.VmFrame = o.vm.frames[o.vm.frame_depth-1];
+    let block: bc.BlockDef = p.blocks[f.block_index];
+    if f.ip >= block.instr_count { return host.step_profile(p,o,b,false,program,cwd); }
+    let inst: bc.InstrDef = p.instrs[block.instr_start+f.ip];
+    let op: u64 = inst.aux2;
+    let paged: bool = inst.intent == 9 && op >= 34 && op <= 36;
+    if inst.opcode != 31 || (!paged && op != 33) { return host.step_profile(p,o,b,false,program,cwd); }
+    // Only the result layout changes. Apply the same handle, effect,
+    // grant and cleanup-credit checks as the corresponding flat operation.
+    let checked: bc.InstrDef = bc.InstrDef { ..inst, intent: select(paged,0,inst.intent) };
+    let paid: host.Owner = host.authorize(p,o,checked,b);
+    if paid.vm.halted { return paid; }
+    let arg: types.VmValue = host.argument(p,paid.vm,inst);
+    if op == 33 {
+        let launch: values.Launch = values.decode_limits(o.vm.pool,arg,4194304);
+        if !launch.valid || launch.request.program != program || launch.request.current_dir != cwd {
+            return host.refuse(paid,inst,true);
+        }
+        return host.begin_profile(paid,inst,b,launch.request,false,true);
+    }
+    let slot: u64 = host.find(paid.children,arg.scalar);
+    if arg.kind != 9 || arg.scalar == 0 || slot == 4 { return host.refuse(paid,inst,true); }
+    let c: host.Child = paid.children[slot];
+    if op == 34 { return report(paid,slot,inst,proc.observe_pages(c.handle)); }
+    if op == 35 { return report(paid,slot,inst,proc.cancel_pages(c.handle)); }
+    return report(paid,slot,inst,proc.reap_pages(c.handle));
+}
+
+fn run(image: [byte; up_to 4096], binding: host.Binding, caps: cap.CapabilityEnv,
+       program: [byte; up_to 1024], arg: [byte; up_to 1024], cwd: [byte; up_to 1024],
+       deadline: u64, limits: types.ResourceEnvelope) -> (result: engine.VmState)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let dec: loader.DecodeResult = loader.decode_bytecode(image);
+    let p: bc.VmProgram = dec.program;
+    let start: host.Owner = host.own(host.initialize(dec,binding,caps,program,arg,cwd,deadline,limits));
+    iterate i up_to 1024 carrying o: host.Owner = start {
+        if o.vm.halted || o.vm.frame_depth == 0 { return host.cleanup(o); }
+        next o = step(p,o,binding,program,cwd);
+    }
+    if o.vm.halted { return host.cleanup(o); }
+    return host.cleanup(host.halt(o,types.outcome_budget_exhausted(0)));
+}

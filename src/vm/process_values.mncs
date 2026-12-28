@@ -143,8 +143,8 @@ fn capture(base: u64, limit: u64) -> (result: Capture) {
 
 fn extend(p: types.ValuePool, c: Capture, data: [byte; up_to 1024]) -> (result: args.Span) {
     let bad: args.Span = args.Span { ok: false, pool: p, value: types.unit_value() };
-    if p.len > types.pool_capacity() || c.base > p.len || c.limit > p.len -% c.base || c.limit > 1024
-        || data.len > c.limit || data.len < c.seen { return bad; }
+    if p.len > types.pool_capacity() || c.base > p.len || c.limit > p.len -% c.base || c.seen > c.limit
+        || data.len > c.limit || (data.len < c.seen && data.len < 1024) { return bad; }
     let view: types.VmValue = types.sequence_value(2,1024,c.base,data.len,data.len);
     iterate i up_to 1024 carrying buf: types.ValuePool = p {
         if i >= data.len { return args.Span { ok: true, pool: buf, value: view }; }

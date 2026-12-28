@@ -382,3 +382,28 @@ The compiler process_runtime harness also builds a two-round variant that
 returns with both handles outstanding. The session must report provider
 failure and charge both cancellations and both reaps. This fixture covers
 incremental consumption within the flat window only.
+
+### Paged live process HostCalls
+
+The optional library root `profiles/paged` provides
+`mncs.vm.paged_host.v1::run` with the same arguments as process_host.run.
+It requires the Gen-10 paged observation runtime and standard process
+overlay from the compiler bootstrap directory. Normal VM builds retain
+their original Stdlib. Standard flat images retain intent zero.
+Intent 9 selects ProcessPagedObservation only for observe (34), cancel
+(35) and reap (36). The original host rejects that marker. Intent 8
+still denotes completed capture on operation 32.
+
+Use the paged entry only for guests that can reserve the full requested
+capture limits. Starts check both limits against the remaining 12288
+cells before launch. Each snapshot adds 36 fields and one descriptor
+per nonempty 4096-byte page. The byte spans are shared within a child
+generation. The provider returns cumulative snapshots. The VM validates
+the retained prefix, writes only the new bytes and keeps earlier page
+lengths immutable. There is no sliding window or reclamation on reap.
+The owner retains its ordinary capability, cleanup and effect budget
+checks. A denied observation unwinds active children.
+
+Run the compiler's tools/process_runtime/check_paged_live.py to exercise
+the sealed two-child challenge, denial, invalid start intent, exhausted
+pool and explicit cancellation paths.

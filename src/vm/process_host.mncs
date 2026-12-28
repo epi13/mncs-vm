@@ -74,8 +74,8 @@ fn commit(o: Owner, inst: bc.InstrDef, result_span: args.Span) -> (result: Owner
 
 fn observed(c: Child, r: proc.ProcessObservation) -> (result: Child) {
     let terminal: bool = r.launcher_reaped && r.has_cleanup_result && r.cleanup_complete;
-    return Child { ..c, terminal: terminal, stdout: values.Capture { ..c.stdout, seen: r.stdout.len },
-        stderr: values.Capture { ..c.stderr, seen: r.stderr.len } };
+    return Child { ..c, terminal: terminal, stdout: values.Capture { ..c.stdout, seen: select(c.stdout.seen > r.stdout.len,c.stdout.seen,r.stdout.len) },
+        stderr: values.Capture { ..c.stderr, seen: select(c.stderr.seen > r.stderr.len,c.stderr.seen,r.stderr.len) } };
 }
 
 fn report(o: Owner, index: u64, c: Child, inst: bc.InstrDef, r: proc.ProcessObservation) -> (result: Owner) {
@@ -327,15 +327,24 @@ fn begin(o: Owner, inst: bc.InstrDef, binding: Binding, request: proc.ProcessReq
     capability process_capability
     effect process_run authorized_by process_capability
 {
+    return begin_profile(o,inst,binding,request,bound,false);
+}
+
+fn begin_profile(o: Owner, inst: bc.InstrDef, binding: Binding, request: proc.ProcessRequest, bound: bool, full: bool) -> (result: Owner)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
     let pool: types.ValuePool = o.vm.pool;
     if !binding.allowed[3] || !binding.allowed[4] { return refuse(o,inst,false); }
     let slot: u64 = find(o.children,0);
     if slot == 4 { return refuse(o,inst,true); }
     if o.vm.envelope.effects_limit - o.vm.usage.effects < reserve(o.children) + 2 { return halt(o,types.outcome_budget_exhausted(3)); }
-    // The provider owns the capture budget. Only the materialized
-    // ProcessObservation prefix occupies the session's value pool.
-    let stdout: values.Capture = values.capture(pool.len,window(request.stdout_limit));
-    let stderr: values.Capture = values.capture(pool.len + stdout.limit,window(request.stderr_limit));
+    // The optional paged lifecycle profile reserves both complete captures.
+    if full && (bound || request.stdout_limit > types.pool_capacity() || request.stderr_limit > types.pool_capacity()) {
+        return halt(o,types.outcome_budget_exhausted(2));
+    }
+    let stdout: values.Capture = values.capture(pool.len,select(full,request.stdout_limit,window(request.stdout_limit)));
+    let stderr: values.Capture = values.capture(pool.len + stdout.limit,select(full,request.stderr_limit,window(request.stderr_limit)));
     let end: u64 = stderr.base + stderr.limit;
     if end + 39 > types.pool_capacity() { return halt(o,types.outcome_budget_exhausted(2)); }
     let reserved: types.ValuePool = types.ValuePool { ..pool, len: end };
