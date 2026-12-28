@@ -8,10 +8,10 @@ use mncs.vm.types.v1 as types;
 use mncs.vm.bytecode.v1 as bc;
 use mncs.std.process.v1 as proc;
 
-// A private workspace is consumed by exactly two starts. Lane selection
+// A private workspace is consumed by a fixed cohort of 2–4 starts. Lane selection
 // belongs to the provider and is never taken from an untrusted guest.
 fn dispatch(p: bc.VmProgram, o: host.Owner, inst: bc.InstrDef, binding: host.Binding,
-            program: [byte; up_to 1024], cwd: [byte; up_to 1024]) -> (result: host.Owner)
+            program: [byte; up_to 1024], cwd: [byte; up_to 1024], width: u64) -> (result: host.Owner)
     capability process_capability
     capability fs_root
     effect process_run authorized_by process_capability
@@ -21,13 +21,14 @@ fn dispatch(p: bc.VmProgram, o: host.Owner, inst: bc.InstrDef, binding: host.Bin
 {
     let paid: host.Owner = host.authorize(p,o,inst,binding);
     if paid.vm.halted { return paid; }
+    if width < 2 || width > 4 { return host.refuse(paid,inst,true); }
     let arg: types.VmValue = host.argument(p,paid.vm,inst);
     if inst.aux2 >= 34 {
         let slot: u64 = host.find(paid.children,arg.scalar);
-        if arg.kind != 9 || arg.scalar == 0 || slot >= 2 { return host.refuse(paid,inst,true); }
-        return lifecycle(paid,slot,inst);
+        if arg.kind != 9 || arg.scalar == 0 || slot >= width { return host.refuse(paid,inst,true); }
+        return lifecycle(paid,slot,inst,width);
     }
-    if inst.aux2 != 33 || o.generation >= 2 { return host.refuse(paid,inst,true); }
+    if inst.aux2 != 33 || o.generation >= width { return host.refuse(paid,inst,true); }
     let launch: values.Launch = values.decode(o.vm.pool,arg);
     let req: proc.ProcessRequest = launch.request;
     if !launch.valid || req.program != program || req.current_dir != cwd || !pair.fits(req) {
@@ -35,41 +36,101 @@ fn dispatch(p: bc.VmProgram, o: host.Owner, inst: bc.InstrDef, binding: host.Bin
     }
     if o.generation == 0 {
         if fs_list_count() != 0 { return host.refuse(paid,inst,true); }
-        let left: u64 = pair.prepare(48);
-        let right: u64 = pair.prepare(49);
-        if left != 4 || right != 8 { return host.refuse(paid,inst,true); }
+        if !prepare_all(width) { return host.refuse(paid,inst,true); }
     }
-    if o.generation == 1 && (!o.children[0].active || o.children[0].cancelled || fs_list_count() != 8) {
-        return host.refuse(paid,inst,true);
-    }
+    if !intact(o) || fs_list_count() != 4*width { return host.refuse(paid,inst,true); }
     let tag: byte = (48 + o.generation) as byte;
     let started: host.Owner = host.begin(paid,inst,binding,
         pair.tagged(req,tag),true);
-    if started.vm.halted || started.generation == 1 { return started; }
+    if started.vm.halted || started.generation < width { return started; }
     let go: [byte; up_to 64] = [103,111];
     let signal: [byte; up_to 64] = [1];
     let _gate: u64 = fs_create_file(go,signal);
-    if fs_list_count() != 9 { return host.halt(started,types.outcome_provider_failure(8,63)); }
+    if fs_list_count() != 4*width+1 { return host.halt(started,types.outcome_provider_failure(8,63)); }
     return started;
 }
 
-fn current(o: host.Owner, slot: u64) -> (result: stream.Capture) {
-    return select(slot == 0,o.prefix,o.peer);
+fn prepare_all(width: u64) -> (result: bool)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    iterate i up_to 4 carrying ok: bool = true {
+        if !ok || i >= width { return ok; }
+        let count: u64 = pair.prepare((48+i) as byte);
+        next ok = count == 4*(i+1);
+    }
+    return ok;
 }
 
-fn poll_lane(c: host.Child, lane: pair.Lane, prior: stream.Capture) -> (result: stream.Capture)
+fn intact(o: host.Owner) -> (result: bool) {
+    iterate i up_to 4 carrying ok: bool = true {
+        if i >= o.generation { return ok; }
+        next ok = ok && o.children[i].active && !o.children[i].cancelled;
+    }
+    return ok;
+}
+
+fn current(o: host.Owner, slot: u64) -> (result: stream.Capture) {
+    return o.captures[slot];
+}
+
+fn locate_all(width: u64) -> (result: [pair.Lane;4])
     capability fs_root
+    effect fs_list authorized_by fs_root
+{
+    let blank: pair.Lane = pair.Lane { out: 17, err: 17, marker: 17, ack: 17 };
+    iterate i up_to 4 carrying lanes: [pair.Lane;4] = [blank;4] {
+        if i >= width { return lanes; }
+        let x: pair.Lane = pair.locate_in((48+i) as byte,4*width+1);
+        next lanes = replace(lanes,i,x);
+    }
+    return lanes;
+}
+
+// One pass services every live producer before any blocking reap.
+fn sweep(o: host.Owner, lanes: [pair.Lane;4], width: u64) -> (result: host.Owner)
+    capability process_capability
+    capability fs_root
+    effect process_run authorized_by process_capability
     effect fs_list authorized_by fs_root
     effect fs_read authorized_by fs_root
     effect fs_write authorized_by fs_root
 {
-    if !c.active || c.cancelled { return prior; }
-    return pair.poll(lane,prior);
+    let count: u64 = 4*width+1;
+    let failed: host.Owner = host.halt(o,types.outcome_provider_failure(8,64));
+    if fs_list_count() != count { return failed; }
+    iterate i up_to 4 carrying s: host.Owner = o {
+        if i >= width { return s; }
+        let x: pair.Lane = lanes[i];
+        if x.out >= count || x.err >= count || x.marker >= count || x.ack >= count { return failed; }
+        let c: host.Child = s.children[i];
+        let prior: stream.Capture = s.captures[i];
+        let fresh: stream.Capture = service(c,x,prior,count);
+        if fresh.error != 0 { return failed; }
+        next s = host.Owner { ..s, captures: replace(s.captures,i,fresh) };
+    }
+    return s;
 }
 
-// Reaping a child must continue servicing the other pipe. A guest
-// observation makes just one pass and never waits for another window.
-fn pump(o: host.Owner, slot: u64, wait: bool) -> (result: host.Owner)
+fn service(c: host.Child, x: pair.Lane, prior: stream.Capture, count: u64) -> (result: stream.Capture)
+    capability process_capability
+    capability fs_root
+    effect process_run authorized_by process_capability
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    if !c.active || c.cancelled || prior.rounds > 0 { return prior; }
+    let fresh: stream.Capture = pair.poll_in(x,prior,count);
+    if fresh.error == 0 && fresh.windows == prior.windows {
+        let seen: proc.ProcessObservation = proc.observe(c.handle);
+        if seen.launcher_reaped { return stream.failure(11); }
+    }
+    return fresh;
+}
+
+fn pump(o: host.Owner, slot: u64, wait: bool, width: u64) -> (result: host.Owner)
     capability process_capability
     capability fs_root
     effect process_run authorized_by process_capability
@@ -78,33 +139,17 @@ fn pump(o: host.Owner, slot: u64, wait: bool) -> (result: host.Owner)
     effect fs_write authorized_by fs_root
 {
     let failed: host.Owner = host.halt(o,types.outcome_provider_failure(8,64));
-    if o.generation != 2 || fs_list_count() != 9 { return failed; }
-    let a: pair.Lane = pair.locate(48);
-    let b: pair.Lane = pair.locate(49);
-    if !pair.ready(a) || !pair.ready(b) { return failed; }
+    if o.generation != width || fs_list_count() != 4*width+1 { return failed; }
+    let lanes: [pair.Lane;4] = locate_all(width);
     iterate i up_to 512 carrying s: host.Owner = o {
-        if fs_list_count() != 9 { return failed; }
-        let x: stream.Capture = poll_lane(s.children[0],a,s.prefix);
-        let y: stream.Capture = poll_lane(s.children[1],b,s.peer);
-        if x.error != 0 || y.error != 0 { return failed; }
-        let updated: host.Owner = host.Owner { ..s, prefix: x, peer: y };
-        if !wait || current(updated,slot).rounds > 0 { return updated; }
-        if x.windows == s.prefix.windows && y.windows == s.peer.windows {
-            let seen: proc.ProcessObservation = proc.observe(s.children[slot].handle);
-            if seen.launcher_reaped { return failed; }
-            let peer: u64 = 1-slot;
-            let other: host.Child = s.children[peer];
-            if other.active && !other.cancelled && current(updated,peer).rounds == 0 {
-                let sibling: proc.ProcessObservation = proc.observe(other.handle);
-                if sibling.launcher_reaped { return failed; }
-            }
-        }
+        let updated: host.Owner = sweep(s,lanes,width);
+        if updated.vm.halted || !wait || current(updated,slot).rounds > 0 { return updated; }
         next s = updated;
     }
     return failed;
 }
 
-fn lifecycle(o: host.Owner, slot: u64, inst: bc.InstrDef) -> (result: host.Owner)
+fn lifecycle(o: host.Owner, slot: u64, inst: bc.InstrDef, width: u64) -> (result: host.Owner)
     capability process_capability
     capability fs_root
     effect process_run authorized_by process_capability
@@ -117,7 +162,7 @@ fn lifecycle(o: host.Owner, slot: u64, inst: bc.InstrDef) -> (result: host.Owner
         let stop: proc.ProcessObservation = proc.cancel(c.handle);
         return host.project(slot,o,host.Child { ..c, cancelled: true },inst,stop,current(o,slot),false);
     }
-    if c.cancelled || o.generation < 2 {
+    if c.cancelled || o.generation < width {
         if inst.aux2 == 34 {
             let state: proc.ProcessObservation = proc.observe(c.handle);
             return host.project(slot,o,c,inst,state,current(o,slot),false);
@@ -130,7 +175,7 @@ fn lifecycle(o: host.Owner, slot: u64, inst: bc.InstrDef) -> (result: host.Owner
         }
         return host.project(slot,o,closed,inst,stopped,current(o,slot),false);
     }
-    let updated: host.Owner = pump(o,slot,inst.aux2 == 36);
+    let updated: host.Owner = pump(o,slot,inst.aux2 == 36,width);
     if updated.vm.halted { return updated; }
     let data: stream.Capture = current(updated,slot);
     if inst.aux2 == 34 {

@@ -75,18 +75,31 @@ fn run_profile(image: [byte; up_to 4096], binding: host.Binding, caps: cap.Capab
     effect fs_read authorized_by fs_root
     effect fs_write authorized_by fs_root
 {
+    return run_width(image,binding,caps,program,arg,cwd,deadline,limits,select(paired,2,1));
+}
+
+fn run_width(image: [byte; up_to 4096], binding: host.Binding, caps: cap.CapabilityEnv,
+       program: [byte; up_to 1024], arg: [byte; up_to 1024], cwd: [byte; up_to 1024],
+       deadline: u64, limits: types.ResourceEnvelope, width: u64) -> (result: engine.VmState)
+    capability process_capability
+    capability fs_root
+    effect process_run authorized_by process_capability
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
     let dec: loader.DecodeResult = loader.decode_bytecode(image);
     let p: bc.VmProgram = dec.program;
     let init: engine.VmState = host.initialize(dec,binding,caps,program,arg,cwd,deadline,limits);
     iterate i up_to 1024 carrying o: host.Owner = host.own(init) {
         if o.vm.halted || o.vm.frame_depth == 0 { return host.cleanup(o); }
-        next o = advance(p,o,binding,program,cwd,paired);
+        next o = advance(p,o,binding,program,cwd,width);
     }
     if o.vm.halted { return host.cleanup(o); }
     return host.cleanup(host.halt(o,types.outcome_budget_exhausted(0)));
 }
 
-fn advance(p: bc.VmProgram, o: host.Owner, binding: host.Binding, program: [byte; up_to 1024], cwd: [byte; up_to 1024], paired: bool) -> (result: host.Owner)
+fn advance(p: bc.VmProgram, o: host.Owner, binding: host.Binding, program: [byte; up_to 1024], cwd: [byte; up_to 1024], width: u64) -> (result: host.Owner)
     capability process_capability
     capability fs_root
     effect process_run authorized_by process_capability
@@ -98,7 +111,7 @@ fn advance(p: bc.VmProgram, o: host.Owner, binding: host.Binding, program: [byte
     let block: bc.BlockDef = p.blocks[f.block_index];
     if f.ip < block.instr_count {
         let inst: bc.InstrDef = p.instrs[block.instr_start+f.ip];
-        if inst.opcode == 31 && paired { return lanes.dispatch(p,o,inst,binding,program,cwd); }
+        if inst.opcode == 31 && width != 1 { return lanes.dispatch(p,o,inst,binding,program,cwd,width); }
         if inst.opcode == 31 { return dispatch(p,o,inst,binding,program,cwd); }
         if inst.opcode == 32 { return host.halt(o,types.outcome_unsupported(32)); }
     }

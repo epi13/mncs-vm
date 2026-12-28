@@ -96,3 +96,20 @@ complete false even when all children were cleaned up. error 1 means
 invalid batch, 2 insufficient allowance, 3 refused admission, 4 cleanup
 unconfirmed and 5 unresolved exit. Standard observations retain up to
 1024 bytes per pipe. The live spool protocol remains a separate pair API.
+
+## Compiled streaming cohorts
+
+Use mncs.vm.stream_host.v1.run_width with the same arguments as run_profile
+and a final u64 width in place of the paired flag. Width 1 selects the
+single-target path. For widths 2 through 4, install an MNCS_PAIR adapter
+with matching MNCS_LANE_COUNT. The host chooses the width and assigns
+each lane once. Reserve a fresh private workspace with four entries per
+lane and one shared release file. All children must start before the
+release file appears. A cancelled or reaped child cannot be replaced.
+
+Each observe services at most one window per active lane. A blocking
+reap continues servicing all unfinished peers. Per child the adapter
+retains up to 4096 bytes on each stream. The standard observation exposes
+only the requested prefix up to 1024 bytes per stream and its truncation
+flag. The guest must supply enough pool capacity and cleanup credits.
+The quartet fixture starts four children and reaps in reverse order.

@@ -24,7 +24,7 @@ record Child {
     stderr: values.Capture
 }
 
-record Owner { peer: stream.Capture, prefix: stream.Capture, vm: engine.VmState, children: [Child;4], generation: u64 }
+record Owner { captures: [stream.Capture;4], prefix: stream.Capture, vm: engine.VmState, children: [Child;4], generation: u64 }
 
 fn vacant() -> (result: Child) {
     return Child { active: false, cancelled: false, terminal: false, generation: 0,
@@ -245,7 +245,7 @@ fn initialize(dec: loader.DecodeResult, binding: Binding, caps: cap.CapabilityEn
 }
 
 fn own(init: engine.VmState) -> (result: Owner) {
-    return Owner { peer: stream.failure(0), prefix: stream.failure(0), vm: init, children: [vacant();4], generation: 0 };
+    return Owner { captures: [stream.failure(0);4], prefix: stream.failure(0), vm: init, children: [vacant();4], generation: 0 };
 }
 
 fn run(image: [byte; up_to 4096], binding: Binding, caps: cap.CapabilityEnv,

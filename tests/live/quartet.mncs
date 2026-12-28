@@ -1,0 +1,72 @@
+mncs 0.19;
+
+// Bounded fixture adapted from the Platform process consumer.
+//
+// Uses `mncs.std.process.v1` (`process_run`, `process_start`, `process_cancel`,
+// `process_reap`) under explicit `--grant-process capability=executable`
+// authority. Never constructs shell command strings; enforces explicit argv,
+// bounded output capture, deadlines, and explicit reaping.
+module mncs.vm.live.quartet;
+
+use mncs.std.process.v1 as proc;
+
+fn default_envelope() -> (result: proc.ProcessResourceEnvelope) {
+    return proc.ProcessResourceEnvelope {
+        memory_high_bytes: 0,
+        memory_max_bytes: 0,
+        swap_max_bytes: 0,
+        has_swap_max: false,
+        process_max: 0
+    };
+}
+
+fn quartet(
+    program: [byte; up_to 1024],
+    arg0: [byte; up_to 1024],
+    cwd: [byte; up_to 1024],
+    deadline_ms: u64
+) -> (result: proc.ProcessObservation)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let req: proc.ProcessRequest = proc.ProcessRequest {
+        program: program,
+        argv: [arg0,[48],[97,32,98],[36,42],[]],
+        argv_count: 5,
+        current_dir: cwd,
+        environment: [],
+        environment_count: 0,
+        resources: default_envelope(),
+        stdin: [65],
+        stdin_chunks: [],
+        stdin_chunk_count: 0,
+        stdout_limit: 1024,
+        stderr_limit: 1024,
+        deadline_ms: deadline_ms
+    };
+    let started: proc.ProcessStartResult = proc.start(req);
+    if !started.has_handle {
+        return started.observation;
+    }
+    return supervise(req,started.handle);
+}
+
+fn supervise(req: proc.ProcessRequest, first: proc.ProcessHandle) -> (result: proc.ProcessObservation)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let second: proc.ProcessStartResult = proc.start(proc.ProcessRequest { ..req, stdin: [66] });
+    if !second.has_handle {
+        let _stop: proc.ProcessObservation = proc.cancel(first);
+        return proc.reap(first);
+    }
+    let third: proc.ProcessStartResult = proc.start(proc.ProcessRequest { ..req, stdin: [68] });
+    if !third.has_handle { return third.observation; }
+    let fourth: proc.ProcessStartResult = proc.start(proc.ProcessRequest { ..req, stdin: [70] });
+    if !fourth.has_handle { return fourth.observation; }
+    let _seen: proc.ProcessObservation = proc.observe(second.handle);
+    let _fourth: proc.ProcessObservation = proc.reap(fourth.handle);
+    let _third: proc.ProcessObservation = proc.reap(third.handle);
+    let _second: proc.ProcessObservation = proc.reap(second.handle);
+    return proc.reap(first);
+}

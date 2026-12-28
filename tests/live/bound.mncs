@@ -69,3 +69,26 @@ fn lanes(image: [byte; up_to 4096], pin: [byte;32], program: [byte; up_to 1024],
         types.pool_at(done.pool,types.pool_at(done.pool,i+4).pool_offset).scalar,
         types.pool_at(done.pool,types.pool_at(done.pool,i+5).pool_offset).scalar];
 }
+
+fn quartet(image: [byte; up_to 4096], pin: [byte;32], program: [byte; up_to 1024],
+    cwd: [byte; up_to 1024], allow: bool) -> (result: [u64; up_to 10])
+    capability process_capability
+    capability fs_root
+    effect process_run authorized_by process_capability
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let binding: host.Binding = host.Binding { digest: pin, allowed: [false,true,allow,true,true] };
+    let caps: cap.CapabilityEnv = cap.cap_env_grant(cap.cap_env_empty(),8);
+    let done: engine.VmState = provider.run_width(image,binding,caps,program,[45],cwd,30000,types.default_envelope(),4);
+    if done.outcome.kind != 0 || !done.has_returned { return [done.outcome.kind,done.usage.effects]; }
+    let i: u64 = done.returned.pool_offset;
+    if done.returned.pool_len != 36 { return [902]; }
+    return [types.pool_at(done.pool,i).aux,done.usage.effects,types.pool_at(done.pool,i+1).scalar,
+        types.pool_at(done.pool,i+2).scalar,types.pool_at(done.pool,i+4).pool_len,
+        types.pool_at(done.pool,i+5).pool_len,types.pool_at(done.pool,i+6).scalar,
+        types.pool_at(done.pool,i+7).scalar,
+        types.pool_at(done.pool,types.pool_at(done.pool,i+4).pool_offset).scalar,
+        types.pool_at(done.pool,types.pool_at(done.pool,i+5).pool_offset).scalar];
+}

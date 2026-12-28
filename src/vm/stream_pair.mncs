@@ -35,7 +35,15 @@ fn locate(tag: byte) -> (result: Lane)
     capability fs_root
     effect fs_list authorized_by fs_root
 {
-    iterate i up_to 9 carrying x: Lane = Lane { out: 9, err: 9, marker: 9, ack: 9 } {
+    return locate_in(tag,9);
+}
+
+fn locate_in(tag: byte, count: u64) -> (result: Lane)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+{
+    iterate i up_to 17 carrying x: Lane = Lane { out: 17, err: 17, marker: 17, ack: 17 } {
+        if i >= count { return x; }
         let name: [byte; up_to 64] = fs_entry_name_at(i);
         next x = Lane { out: select(name == [tag,111],i,x.out), err: select(name == [tag,101],i,x.err),
             marker: select(name == [tag,109],i,x.marker), ack: select(name == [tag,97],i,x.ack) };
@@ -53,6 +61,15 @@ fn poll(x: Lane, old: stream.Capture) -> (result: stream.Capture)
     effect fs_read authorized_by fs_root
     effect fs_write authorized_by fs_root
 {
+    return poll_in(x,old,9);
+}
+
+fn poll_in(x: Lane, old: stream.Capture, count: u64) -> (result: stream.Capture)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
     if old.error != 0 || old.rounds > 0 { return old; }
     let n: u64 = old.windows;
     let seen: u64 = fs_entry_size_at(x.marker);
@@ -61,7 +78,7 @@ fn poll(x: Lane, old: stream.Capture) -> (result: stream.Capture)
     let marker: [byte; up_to 64] = fs_read_bytes_at(x.marker,n,1);
     let eof: bool = marker == [101];
     if !eof && marker != [114] { return stream.failure(12); }
-    let fresh: stream.Capture = stream.read_pair([x.out,x.err],9);
+    let fresh: stream.Capture = stream.read_pair([x.out,x.err],count);
     if fresh.error != 0 || !stream.extends_prefix(old,fresh) { return stream.failure(11); }
     let size: u64 = fresh.stdout.len + fresh.stderr.len;
     let base: u64 = old.stdout.len + old.stderr.len;
