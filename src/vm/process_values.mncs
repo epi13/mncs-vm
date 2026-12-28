@@ -72,6 +72,10 @@ fn word(v: types.VmValue) -> (result: bool) {
 
 record Launch { valid: bool, request: proc.ProcessRequest }
 fn decode(p: types.ValuePool, v: types.VmValue) -> (result: Launch) {
+    return decode_limits(p,v,1024);
+}
+
+fn decode_limits(p: types.ValuePool, v: types.VmValue, maximum: u64) -> (result: Launch) {
     let zero: proc.ProcessResourceEnvelope = proc.ProcessResourceEnvelope {
         memory_high_bytes: 0, memory_max_bytes: 0, swap_max_bytes: 0, has_swap_max: false, process_max: 0 };
     let empty: proc.ProcessRequest = proc.ProcessRequest { program: [], argv: [], argv_count: 0,
@@ -93,7 +97,7 @@ fn decode(p: types.ValuePool, v: types.VmValue) -> (result: Launch) {
         || env.kind != 7 || env.aux != 5 || env.pool_len != 0 || !word(types.pool_at(p,i+5)) || types.pool_at(p,i+5).scalar != 0
         || !chunks.valid || !word(types.pool_at(p,i+9))
         || !word(types.pool_at(p,i+10)) || !word(types.pool_at(p,i+11)) || !word(types.pool_at(p,i+12))
-        || types.pool_at(p,i+10).scalar > 1024 || types.pool_at(p,i+11).scalar > 1024 || types.pool_at(p,i+12).scalar == 0
+        || types.pool_at(p,i+10).scalar > maximum || types.pool_at(p,i+11).scalar > maximum || types.pool_at(p,i+12).scalar == 0
         || resources.kind != 5 || resources.aux != 2 || resources.pool_len != 5 || !range_ok(p,resources) { return bad; }
     let j: u64 = resources.pool_offset;
     if !word(types.pool_at(p,j)) || !word(types.pool_at(p,j+1)) || !word(types.pool_at(p,j+2)) || types.pool_at(p,j+3).kind != 1 || !word(types.pool_at(p,j+4)) { return bad; }
@@ -217,4 +221,30 @@ fn completed(p: types.ValuePool, r: proc.ProcessResult) -> (result: args.Span) {
         types.bool_value(r.stderr_truncated),
         types.int_value(64,false,r.duration_ms)
     ]);
+}
+
+// The live adapter retains one standard 4096-byte page per stream.
+// Empty streams own no page descriptors.
+fn pages(p: types.ValuePool, data: [byte; up_to 4096]) -> (result: args.Span) {
+    if data.len == 0 {
+        return args.Span { ok: true, pool: p, value: types.sequence_value(7,1024,p.len,0,0) };
+    }
+    if p.len > types.pool_capacity()-data.len-1 {
+        return args.Span { ok: false, pool: p, value: types.unit_value() };
+    }
+    iterate i up_to 4 carrying buf: types.ValuePool = p {
+        let offset: u64 = i*1024;
+        if offset >= data.len { return wrap_page(buf,p.len,data.len); }
+        let end: u64 = select(offset+1024 > data.len,data.len,offset+1024);
+        let item: args.Span = args.bytes(buf,data[offset..end],1024);
+        if !item.ok { return item; }
+        next buf = item.pool;
+    }
+    return wrap_page(buf,p.len,data.len);
+}
+
+fn wrap_page(p: types.ValuePool, base: u64, n: u64) -> (result: args.Span) {
+    let page: types.VmValue = types.sequence_value(2,4096,base,n,n);
+    let item: types.PoolAllocResult = types.pool_push(p,page);
+    return args.Span { ok: item.ok, pool: item.pool, value: types.sequence_value(7,1024,p.len,1,page.cells) };
 }

@@ -1,0 +1,49 @@
+mncs 0.19;
+
+// The compiled guest consumes both final bytes beyond the observation prefix.
+module mncs.vm.live.pages;
+
+use mncs.std.process.v1 as proc;
+
+fn default_envelope() -> (result: proc.ProcessResourceEnvelope) {
+    return proc.ProcessResourceEnvelope {
+        memory_high_bytes: 0,
+        memory_max_bytes: 0,
+        swap_max_bytes: 0,
+        has_swap_max: false,
+        process_max: 0
+    };
+}
+
+fn collect(
+    program: [byte; up_to 1024],
+    arg0: [byte; up_to 1024],
+    cwd: [byte; up_to 1024],
+    deadline_ms: u64
+) -> (result: u64)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let req: proc.ProcessRequest = proc.ProcessRequest {
+        program: program,
+        argv: [arg0],
+        argv_count: 1,
+        current_dir: cwd,
+        environment: [],
+        environment_count: 0,
+        resources: default_envelope(),
+        stdin: [97],
+        stdin_chunks: [],
+        stdin_chunk_count: 0,
+        stdout_limit: 4096,
+        stderr_limit: 4096,
+        deadline_ms: deadline_ms
+    };
+    let data: proc.ProcessCapture = proc.capture(req);
+    if data.stdout.len != 1 || data.stderr.len != 1 { return 1; }
+    let out: [byte; up_to 4096] = data.stdout[0];
+    let err: [byte; up_to 4096] = data.stderr[0];
+    if out.len != 2048 || err.len != 4096 { return 2; }
+    if data.stdout_truncated || data.stderr_truncated { return 3; }
+    return (out[2047] as u64)*256 + (err[4095] as u64);
+}

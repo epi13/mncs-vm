@@ -304,3 +304,28 @@ returns its third observation after reaping. The compiler's concurrent
 check exercises it in two parallel sessions with independent exact grants.
 Each session owns one workspace. The VM keeps the provider prefix outside
 the guest value pool. Guest observations retain their declared bounds.
+
+### Compiled ProcessCapture
+
+Use mncs.vm.stream_host.v1.run_capture(image, binding, caps, program, arg,
+cwd, deadline, limits) for a pinned program that uses the standard
+mncs.std.process.v1.capture wrapper once. The signature matches run.
+Select the entry point together with the trusted image digest. Both
+ProcessResult and ProcessCapture use operation 32 and compact bytecode
+omits the nominal result schema. Never infer this choice from requested
+lengths or allow an untrusted caller to supply the expected digest.
+
+The operator grants slot 32, a fixed live adapter and a fresh private
+workspace. The guest receives no filesystem grant. Each output limit must
+be in 0..4096. Admission checks the pool for both requested byte ranges,
+up to two page descriptors and the nine result fields before launching.
+A stream with no retained bytes has zero pages. Otherwise the guest gets
+one exact-length byte page. A short page is not evidence of truncation.
+Bytes lost to either the adapter bound or the request limit set the
+corresponding truncation flag. Larger limits fail before process start.
+This profile covers one page per stream of the standard capture type.
+Lifecycle observations retain their original 1024-byte bounds.
+
+The compiled fixture tests/live/pages.mncs indexes the last byte of
+2048-byte stdout and 4096-byte stderr. Its scalar result is 32767.
+Use the compiler's tools/process_runtime/check_pages.py to reproduce it.
