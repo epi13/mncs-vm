@@ -17,4 +17,8 @@ fn repro() -> (result: f64) {
 
 ## Workaround status
 
-Native `mncs-vm` tests construct non-zero `f64` test operands via `(n as f64)` conversions while the compiler campaign resolves the `stage3.elf` float-literal parser trap.
+Commons ID MNCS-COMPILER-89053DBC555F. The scalar suite now uses direct
+nonzero literals. The Linux decimal and integer successors both passed
+the three scalar tests and nine literal probes. The historical stage3.elf
+remains affected. See docs/BOOTSTRAP.md for the current commands and
+evidence/gen10-scalar-literals.json for the tested inputs and results.

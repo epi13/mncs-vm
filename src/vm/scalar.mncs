@@ -63,7 +63,7 @@ fn sign_extend(raw: u64, bits: u64) -> (result: i64) {
 }
 
 fn signed_min(bits: u64) -> (result: i64) {
-    if bits >= 64 { return 9223372036854775808 as i64; }
+    if bits >= 64 { return -9223372036854775808; }
     let sb: u64 = sign_bit(bits);
     return sign_extend(sb, bits);
 }

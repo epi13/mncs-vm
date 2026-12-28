@@ -26,12 +26,23 @@ A VM written in MNCS requires an initial native executable on the target archite
 
 ## Native Verification
 
-Run the native MNCS test suites through `mncs-test gen9`:
+From the VM checkout, use the source-first Test launcher with the VM library.
+The launcher supplies the Test and standard libraries.
 
 ```bash
-export MNCS_COMPILER_CHECKOUT=../mncs-compiler
-export MNCS_COMPILER_GENERATION=10
-../mncs-test/bin/mncs-test gen9 --dependency src/vm/policy.mncs tests/native/policy_tests.mncs
-../mncs-test/bin/mncs-test gen9 --dependency src/vm/types.mncs --dependency src/vm/scalar.mncs tests/native/scalar_tests.mncs
-../mncs-test/bin/mncs-test gen9 --dependency src/vm/types.mncs --dependency src/vm/scalar.mncs --dependency src/vm/bytecode.mncs --dependency src/vm/authority.mncs --dependency src/vm/engine.mncs tests/native/engine_tests.mncs
+set -e
+for suite in policy scalar engine; do
+  ../mncs-test/bin/mncs-test "tests/native/${suite}_tests.mncs" --library src --format text
+done
+```
+
+For independent Linux native compiler and VM verification, install the
+qualified integer successor from the compiler's docs/GENERATION-10.md.
+The following command checks nine binary64 literals and all three scalar
+tests through selected native emission, VM admission and execution.
+
+```bash
+python3 ../mncs-compiler/tools/check_decimal.py --projects .. \
+  --compiler ../mncs-compiler/.build/gen10/integer.elf \
+  --vm target/release/mncs-vm
 ```

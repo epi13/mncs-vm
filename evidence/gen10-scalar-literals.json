@@ -1,0 +1,979 @@
+{
+  "platform": "Linux x86_64",
+  "compiler": "9bd3922ae89b0f7710b61fe82d67ba5ec1f254d6",
+  "test": "201ebfdb0b837125c7ed582daba7f9ea0a3999f6",
+  "vm_sha256": "94dddf6d10d20c743722994479959485e0bfeea64bf5c6d3988ba5802f102233",
+  "launcher_runtime_sha256": "bc370c85ddddad5acaedd0c0339652c8089abe5273657ad1fc9c91d1e48413dd",
+  "sources": {
+    "src/vm/scalar.mncs": "e5b4f4ce186c64cd3bdf05b301d87747dab57e3afa9d7aa5e4da3bfcf2a8a289",
+    "tests/native/scalar_tests.mncs": "7f2450aa0fc8e047c365fa78ae09d2dad58f43ee46512beff5d05b3092eb1e68"
+  },
+  "launcher": {
+    "policy": {
+      "status": "PASS",
+      "selection": {
+        "available_test_count": 3,
+        "exact": [],
+        "filters": [],
+        "level": "repository_canonical",
+        "selected_test_count": 3,
+        "selected_test_identities": [
+          "mncs:0.2:test-case:mncs.vm.tests.policy::call_resolution_and_batch_summary::d9e824aede9a9b5e5c64fda1db68faf612a0619b7e6110bc2ea63403a1daed38",
+          "mncs:0.2:test-case:mncs.vm.tests.policy::envelope_tightening_and_duplicate_rejection::f8563324f6b3e0cf781674452e4f716df3b873d631ff94087252e69189d7ed0c",
+          "mncs:0.2:test-case:mncs.vm.tests.policy::schema_and_contract_classification::429b16a93988c0c342bf870a54e4801ddedfe4a8fff2b2a21ce5c00a20d8eab9"
+        ]
+      }
+    },
+    "scalar": {
+      "status": "PASS",
+      "selection": {
+        "available_test_count": 3,
+        "exact": [],
+        "filters": [],
+        "level": "repository_canonical",
+        "selected_test_count": 3,
+        "selected_test_identities": [
+          "mncs:0.2:test-case:mncs.vm.tests.scalar::float_and_byte_seq_compare::432a55f94f8d49dafc391493acd19a7cad355e8742057cc5ffb7cef889d1a7d2",
+          "mncs:0.2:test-case:mncs.vm.tests.scalar::signed_arithmetic_and_comparisons::b76d589d80579801e86ef8ec89c320e7b51f3b7e506385d168a344d86458efe1",
+          "mncs:0.2:test-case:mncs.vm.tests.scalar::unsigned_arithmetic_intents::83948c1e23dae29e7d5b2330664d7bf9d3117f5ac4fa1e3752cbc14406f55d27"
+        ]
+      }
+    },
+    "engine": {
+      "status": "PASS",
+      "selection": {
+        "available_test_count": 6,
+        "exact": [],
+        "filters": [],
+        "level": "repository_canonical",
+        "selected_test_count": 6,
+        "selected_test_identities": [
+          "mncs:0.2:test-case:mncs.vm.tests.engine::aggregates_sequences_and_bounded_loop::788d23df71472f6e6d2500659cb70eda7b0607205bfd9c747d124dda5886b48e",
+          "mncs:0.2:test-case:mncs.vm.tests.engine::call_and_arithmetic_execution::df56767a1270e12feca0d5eab2ba470e02df36385967eb9fc30c94ed72a5a6b0",
+          "mncs:0.2:test-case:mncs.vm.tests.engine::capability_enforcement_and_provider_dispatch::5e39863ed7fec7fa8ebb72714a0b2cc8f08e1150dee877fd1260e843e756e43d",
+          "mncs:0.2:test-case:mncs.vm.tests.engine::repeated_sequence_alias_and_bounds::d72a15db9f3f3fcd5957cda67f230a7f74a2957a5dc9e1d7ab53d345bc0c133d",
+          "mncs:0.2:test-case:mncs.vm.tests.engine::resource_budget_exhaustion::9eaccc185cd917ba56497d3042002e0dcf81ae1e0512fa8d321516fae496f9fd",
+          "mncs:0.2:test-case:mncs.vm.tests.engine::short_callable_table_cannot_bypass_structure_checks::b66fe3994c2bf66a54bd575957cee08669d6f637fd869084b0fe3dc2bad63e63"
+        ]
+      }
+    }
+  },
+  "native": {
+    "integer": {
+      "sha256": "3078fab7f73ba6776d16957baf6964a902cc8a3a9b5d895454e26610842d2f92",
+      "results": {
+        "0.0": {
+          "artifact": "sha256:a601cea0ab688c066f20eb9831a351d8e9a22068f5965efecd0cdd6dc056b006",
+          "returned": [
+            {
+              "FloatBits": 0
+            }
+          ]
+        },
+        "0.5": {
+          "artifact": "sha256:d0b5622ab2b3fe953d416252dbd9d4717139e8e5d9e6b7a361d0d805df122289",
+          "returned": [
+            {
+              "FloatBits": 4602678819172646912
+            }
+          ]
+        },
+        "1.0": {
+          "artifact": "sha256:2febd58be197e6774b4498bf9f90375fa47179c2c2307a27b5c871cb4be633b4",
+          "returned": [
+            {
+              "FloatBits": 4607182418800017408
+            }
+          ]
+        },
+        "1.5": {
+          "artifact": "sha256:7956f50c3ac1174be54983478e64d258d5a822a969259dbb234f8a26f7b0c8ca",
+          "returned": [
+            {
+              "FloatBits": 4609434218613702656
+            }
+          ]
+        },
+        "2.0": {
+          "artifact": "sha256:2517c1d728b975a2fc4be5a1d7ffdccdf16b0f6beb3d8279d85c165681b0014f",
+          "returned": [
+            {
+              "FloatBits": 4611686018427387904
+            }
+          ]
+        },
+        "2.5": {
+          "artifact": "sha256:557243999c57333445a00e9c35ce65c0782d61d04ff108bd4947d8c64f0c13c7",
+          "returned": [
+            {
+              "FloatBits": 4612811918334230528
+            }
+          ]
+        },
+        "1.25e2": {
+          "artifact": "sha256:3f3274e9e82d15b2363401d91b9e3f0a9e90e1d0a8aee84a79f42e1cd991ba1e",
+          "returned": [
+            {
+              "FloatBits": 4638496509959077888
+            }
+          ]
+        },
+        "1.25e-2": {
+          "artifact": "sha256:d2b771f71c432ad8275176ee3c794bf410726caa52d44ed27ca552b0023b541c",
+          "returned": [
+            {
+              "FloatBits": 4578359381184846234
+            }
+          ]
+        },
+        "9007199254740992.0": {
+          "artifact": "sha256:c13add2186400e18c619b79054dd29424f2c53a1d9a7c55b7d5c48dabbc8c048",
+          "returned": [
+            {
+              "FloatBits": 4845873199050653696
+            }
+          ]
+        },
+        "unsigned": {
+          "artifact": "sha256:778a95d9a8da9b5e9434e72da6fdd95bb0e0d738083d4bd28d70381d119d122e",
+          "returned": [
+            {
+              "Record": {
+                "fields": [
+                  [
+                    "actual",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": true,
+                        "value": 1
+                      }
+                    }
+                  ],
+                  [
+                    "assertion_code",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 20101
+                      }
+                    }
+                  ],
+                  [
+                    "assertions",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 1
+                      }
+                    }
+                  ],
+                  [
+                    "expected",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": true,
+                        "value": 1
+                      }
+                    }
+                  ],
+                  [
+                    "failure_code",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 0
+                      }
+                    }
+                  ],
+                  [
+                    "failure_kind",
+                    {
+                      "Finite": {
+                        "discriminant": 0,
+                        "payload": [],
+                        "type_id": "mncs:0.2:finite-type:mncs.test.assertions::FailureKind",
+                        "variant_id": "mncs:0.2:finite-variant:mncs.test.assertions::FailureKind::NoFailure"
+                      }
+                    }
+                  ],
+                  [
+                    "failures",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 0
+                      }
+                    }
+                  ],
+                  [
+                    "verdict",
+                    {
+                      "Finite": {
+                        "discriminant": 0,
+                        "payload": [],
+                        "type_id": "mncs:0.2:finite-type:mncs.test.assertions::Verdict",
+                        "variant_id": "mncs:0.2:finite-variant:mncs.test.assertions::Verdict::PASS"
+                      }
+                    }
+                  ],
+                  [
+                    "verdict_code",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 0
+                      }
+                    }
+                  ]
+                ],
+                "name": "TestResult",
+                "type_id": "mncs:0.2:record-type:mncs.test.assertions::TestResult::actual%3Ai64%3Bassertion_code%3Au64%3Bassertions%3Au64%3Bexpected%3Ai64%3Bfailure_code%3Au64%3Bfailure_kind%3AFailureKind%3Bfailures%3Au64%3Bverdict%3AVerdict%3Bverdict_code%3Au64%3B"
+              }
+            }
+          ],
+          "snapshot": [
+            [
+              "00_9456ccc069591b3dc2a53af64d3a196e98162d2f8d640410ae50f5487570919b.mncs",
+              "9456ccc069591b3dc2a53af64d3a196e98162d2f8d640410ae50f5487570919b"
+            ],
+            [
+              "01_d538b418262610a14242404dc6094bc8daac2746fa3f58c04b8cb807d5f61199.mncs",
+              "d538b418262610a14242404dc6094bc8daac2746fa3f58c04b8cb807d5f61199"
+            ],
+            [
+              "02_b77d28a6f94ef08825b0ceefccb7c93b6f579b50651cd52e255f4bc89adf36af.mncs",
+              "b77d28a6f94ef08825b0ceefccb7c93b6f579b50651cd52e255f4bc89adf36af"
+            ],
+            [
+              "03_e5b4f4ce186c64cd3bdf05b301d87747dab57e3afa9d7aa5e4da3bfcf2a8a289.mncs",
+              "e5b4f4ce186c64cd3bdf05b301d87747dab57e3afa9d7aa5e4da3bfcf2a8a289"
+            ],
+            [
+              "04_7f2450aa0fc8e047c365fa78ae09d2dad58f43ee46512beff5d05b3092eb1e68.mncs",
+              "80cf805b0c3962f8d1ef8a251aebd8f52c38780720b567dad765322efcea9d8c"
+            ]
+          ]
+        },
+        "signed": {
+          "artifact": "sha256:5d3246e586df386e77322beafd6d35e75470cd013e7a592744a1262904d2b9b0",
+          "returned": [
+            {
+              "Record": {
+                "fields": [
+                  [
+                    "actual",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": true,
+                        "value": 1
+                      }
+                    }
+                  ],
+                  [
+                    "assertion_code",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 20102
+                      }
+                    }
+                  ],
+                  [
+                    "assertions",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 1
+                      }
+                    }
+                  ],
+                  [
+                    "expected",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": true,
+                        "value": 1
+                      }
+                    }
+                  ],
+                  [
+                    "failure_code",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 0
+                      }
+                    }
+                  ],
+                  [
+                    "failure_kind",
+                    {
+                      "Finite": {
+                        "discriminant": 0,
+                        "payload": [],
+                        "type_id": "mncs:0.2:finite-type:mncs.test.assertions::FailureKind",
+                        "variant_id": "mncs:0.2:finite-variant:mncs.test.assertions::FailureKind::NoFailure"
+                      }
+                    }
+                  ],
+                  [
+                    "failures",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 0
+                      }
+                    }
+                  ],
+                  [
+                    "verdict",
+                    {
+                      "Finite": {
+                        "discriminant": 0,
+                        "payload": [],
+                        "type_id": "mncs:0.2:finite-type:mncs.test.assertions::Verdict",
+                        "variant_id": "mncs:0.2:finite-variant:mncs.test.assertions::Verdict::PASS"
+                      }
+                    }
+                  ],
+                  [
+                    "verdict_code",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 0
+                      }
+                    }
+                  ]
+                ],
+                "name": "TestResult",
+                "type_id": "mncs:0.2:record-type:mncs.test.assertions::TestResult::actual%3Ai64%3Bassertion_code%3Au64%3Bassertions%3Au64%3Bexpected%3Ai64%3Bfailure_code%3Au64%3Bfailure_kind%3AFailureKind%3Bfailures%3Au64%3Bverdict%3AVerdict%3Bverdict_code%3Au64%3B"
+              }
+            }
+          ],
+          "snapshot": [
+            [
+              "00_9456ccc069591b3dc2a53af64d3a196e98162d2f8d640410ae50f5487570919b.mncs",
+              "9456ccc069591b3dc2a53af64d3a196e98162d2f8d640410ae50f5487570919b"
+            ],
+            [
+              "01_d538b418262610a14242404dc6094bc8daac2746fa3f58c04b8cb807d5f61199.mncs",
+              "d538b418262610a14242404dc6094bc8daac2746fa3f58c04b8cb807d5f61199"
+            ],
+            [
+              "02_b77d28a6f94ef08825b0ceefccb7c93b6f579b50651cd52e255f4bc89adf36af.mncs",
+              "b77d28a6f94ef08825b0ceefccb7c93b6f579b50651cd52e255f4bc89adf36af"
+            ],
+            [
+              "03_e5b4f4ce186c64cd3bdf05b301d87747dab57e3afa9d7aa5e4da3bfcf2a8a289.mncs",
+              "e5b4f4ce186c64cd3bdf05b301d87747dab57e3afa9d7aa5e4da3bfcf2a8a289"
+            ],
+            [
+              "04_7f2450aa0fc8e047c365fa78ae09d2dad58f43ee46512beff5d05b3092eb1e68.mncs",
+              "80cf805b0c3962f8d1ef8a251aebd8f52c38780720b567dad765322efcea9d8c"
+            ]
+          ]
+        },
+        "scalar": {
+          "artifact": "sha256:c202de3c2ef744515135c710327bd73f909289cb78dfb0dd6869c158ce0f6cb3",
+          "returned": [
+            {
+              "Record": {
+                "fields": [
+                  [
+                    "actual",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": true,
+                        "value": 1
+                      }
+                    }
+                  ],
+                  [
+                    "assertion_code",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 20103
+                      }
+                    }
+                  ],
+                  [
+                    "assertions",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 1
+                      }
+                    }
+                  ],
+                  [
+                    "expected",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": true,
+                        "value": 1
+                      }
+                    }
+                  ],
+                  [
+                    "failure_code",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 0
+                      }
+                    }
+                  ],
+                  [
+                    "failure_kind",
+                    {
+                      "Finite": {
+                        "discriminant": 0,
+                        "payload": [],
+                        "type_id": "mncs:0.2:finite-type:mncs.test.assertions::FailureKind",
+                        "variant_id": "mncs:0.2:finite-variant:mncs.test.assertions::FailureKind::NoFailure"
+                      }
+                    }
+                  ],
+                  [
+                    "failures",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 0
+                      }
+                    }
+                  ],
+                  [
+                    "verdict",
+                    {
+                      "Finite": {
+                        "discriminant": 0,
+                        "payload": [],
+                        "type_id": "mncs:0.2:finite-type:mncs.test.assertions::Verdict",
+                        "variant_id": "mncs:0.2:finite-variant:mncs.test.assertions::Verdict::PASS"
+                      }
+                    }
+                  ],
+                  [
+                    "verdict_code",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 0
+                      }
+                    }
+                  ]
+                ],
+                "name": "TestResult",
+                "type_id": "mncs:0.2:record-type:mncs.test.assertions::TestResult::actual%3Ai64%3Bassertion_code%3Au64%3Bassertions%3Au64%3Bexpected%3Ai64%3Bfailure_code%3Au64%3Bfailure_kind%3AFailureKind%3Bfailures%3Au64%3Bverdict%3AVerdict%3Bverdict_code%3Au64%3B"
+              }
+            }
+          ],
+          "snapshot": [
+            [
+              "00_9456ccc069591b3dc2a53af64d3a196e98162d2f8d640410ae50f5487570919b.mncs",
+              "9456ccc069591b3dc2a53af64d3a196e98162d2f8d640410ae50f5487570919b"
+            ],
+            [
+              "01_d538b418262610a14242404dc6094bc8daac2746fa3f58c04b8cb807d5f61199.mncs",
+              "d538b418262610a14242404dc6094bc8daac2746fa3f58c04b8cb807d5f61199"
+            ],
+            [
+              "02_b77d28a6f94ef08825b0ceefccb7c93b6f579b50651cd52e255f4bc89adf36af.mncs",
+              "b77d28a6f94ef08825b0ceefccb7c93b6f579b50651cd52e255f4bc89adf36af"
+            ],
+            [
+              "03_e5b4f4ce186c64cd3bdf05b301d87747dab57e3afa9d7aa5e4da3bfcf2a8a289.mncs",
+              "e5b4f4ce186c64cd3bdf05b301d87747dab57e3afa9d7aa5e4da3bfcf2a8a289"
+            ],
+            [
+              "04_7f2450aa0fc8e047c365fa78ae09d2dad58f43ee46512beff5d05b3092eb1e68.mncs",
+              "80cf805b0c3962f8d1ef8a251aebd8f52c38780720b567dad765322efcea9d8c"
+            ]
+          ]
+        }
+      }
+    },
+    "decimal": {
+      "sha256": "d97e6ff65101e961f9d52ee7ab7b0c921ed56749cfbc13eaf8d24ec68318c6d0",
+      "results": {
+        "0.0": {
+          "artifact": "sha256:ab34059e2326adaeef22c4bd2d8387e1653e50f13fcef43c3327cc2e3cf5652b",
+          "returned": [
+            {
+              "FloatBits": 0
+            }
+          ]
+        },
+        "0.5": {
+          "artifact": "sha256:34c399e4ef285a27837e049b5f8656d1200297895a0fc7120a43bd8e250fc66b",
+          "returned": [
+            {
+              "FloatBits": 4602678819172646912
+            }
+          ]
+        },
+        "1.0": {
+          "artifact": "sha256:1e1ad05edf6d9b8aef25bc1188dd787e3719fa6803ce0613f5bf2c984e722c96",
+          "returned": [
+            {
+              "FloatBits": 4607182418800017408
+            }
+          ]
+        },
+        "1.5": {
+          "artifact": "sha256:4ae1da36e3bb0df78f944c93fc69d90f7ed02b2a604d44b5320cd0527c2f8889",
+          "returned": [
+            {
+              "FloatBits": 4609434218613702656
+            }
+          ]
+        },
+        "2.0": {
+          "artifact": "sha256:bccd4512612739dcc473b18c828129a4910cf05f1fee1e6e204449e9b8bec2cf",
+          "returned": [
+            {
+              "FloatBits": 4611686018427387904
+            }
+          ]
+        },
+        "2.5": {
+          "artifact": "sha256:1803c858b4d0da73ebc061bea1cb7abc1a90cde1b71bb9eaa4555d9c0499ddf8",
+          "returned": [
+            {
+              "FloatBits": 4612811918334230528
+            }
+          ]
+        },
+        "1.25e2": {
+          "artifact": "sha256:acb7d451eba0c67db265f29c08fb4eaf7b7bbd8cad8ac4de48506033ad3c7f49",
+          "returned": [
+            {
+              "FloatBits": 4638496509959077888
+            }
+          ]
+        },
+        "1.25e-2": {
+          "artifact": "sha256:872539ab2cf8d7851a8de7f7d3dc0659f06bf1583938732ac13de85f25159d8e",
+          "returned": [
+            {
+              "FloatBits": 4578359381184846234
+            }
+          ]
+        },
+        "9007199254740992.0": {
+          "artifact": "sha256:5bc63bac82ad88b5dd42cdca5e329f57d1bf8f1721997b3b95ed7480f64391c1",
+          "returned": [
+            {
+              "FloatBits": 4845873199050653696
+            }
+          ]
+        },
+        "unsigned": {
+          "artifact": "sha256:1a963e4195a6c1c9e4b5ece1329ac93cda46c5791bcf4bb628ae9854209f48bd",
+          "returned": [
+            {
+              "Record": {
+                "fields": [
+                  [
+                    "actual",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": true,
+                        "value": 1
+                      }
+                    }
+                  ],
+                  [
+                    "assertion_code",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 20101
+                      }
+                    }
+                  ],
+                  [
+                    "assertions",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 1
+                      }
+                    }
+                  ],
+                  [
+                    "expected",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": true,
+                        "value": 1
+                      }
+                    }
+                  ],
+                  [
+                    "failure_code",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 0
+                      }
+                    }
+                  ],
+                  [
+                    "failure_kind",
+                    {
+                      "Finite": {
+                        "discriminant": 0,
+                        "payload": [],
+                        "type_id": "mncs:0.2:finite-type:mncs.test.assertions::FailureKind",
+                        "variant_id": "mncs:0.2:finite-variant:mncs.test.assertions::FailureKind::NoFailure"
+                      }
+                    }
+                  ],
+                  [
+                    "failures",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 0
+                      }
+                    }
+                  ],
+                  [
+                    "verdict",
+                    {
+                      "Finite": {
+                        "discriminant": 0,
+                        "payload": [],
+                        "type_id": "mncs:0.2:finite-type:mncs.test.assertions::Verdict",
+                        "variant_id": "mncs:0.2:finite-variant:mncs.test.assertions::Verdict::PASS"
+                      }
+                    }
+                  ],
+                  [
+                    "verdict_code",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 0
+                      }
+                    }
+                  ]
+                ],
+                "name": "TestResult",
+                "type_id": "mncs:0.2:record-type:mncs.test.assertions::TestResult::actual%3Ai64%3Bassertion_code%3Au64%3Bassertions%3Au64%3Bexpected%3Ai64%3Bfailure_code%3Au64%3Bfailure_kind%3AFailureKind%3Bfailures%3Au64%3Bverdict%3AVerdict%3Bverdict_code%3Au64%3B"
+              }
+            }
+          ],
+          "snapshot": [
+            [
+              "00_9456ccc069591b3dc2a53af64d3a196e98162d2f8d640410ae50f5487570919b.mncs",
+              "9456ccc069591b3dc2a53af64d3a196e98162d2f8d640410ae50f5487570919b"
+            ],
+            [
+              "01_d538b418262610a14242404dc6094bc8daac2746fa3f58c04b8cb807d5f61199.mncs",
+              "d538b418262610a14242404dc6094bc8daac2746fa3f58c04b8cb807d5f61199"
+            ],
+            [
+              "02_b77d28a6f94ef08825b0ceefccb7c93b6f579b50651cd52e255f4bc89adf36af.mncs",
+              "b77d28a6f94ef08825b0ceefccb7c93b6f579b50651cd52e255f4bc89adf36af"
+            ],
+            [
+              "03_e5b4f4ce186c64cd3bdf05b301d87747dab57e3afa9d7aa5e4da3bfcf2a8a289.mncs",
+              "e5b4f4ce186c64cd3bdf05b301d87747dab57e3afa9d7aa5e4da3bfcf2a8a289"
+            ],
+            [
+              "04_7f2450aa0fc8e047c365fa78ae09d2dad58f43ee46512beff5d05b3092eb1e68.mncs",
+              "80cf805b0c3962f8d1ef8a251aebd8f52c38780720b567dad765322efcea9d8c"
+            ]
+          ]
+        },
+        "signed": {
+          "artifact": "sha256:a0eeb28c669e695e04bb2795a3912c531d27d5379d8c62fcc6f4d2e301101196",
+          "returned": [
+            {
+              "Record": {
+                "fields": [
+                  [
+                    "actual",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": true,
+                        "value": 1
+                      }
+                    }
+                  ],
+                  [
+                    "assertion_code",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 20102
+                      }
+                    }
+                  ],
+                  [
+                    "assertions",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 1
+                      }
+                    }
+                  ],
+                  [
+                    "expected",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": true,
+                        "value": 1
+                      }
+                    }
+                  ],
+                  [
+                    "failure_code",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 0
+                      }
+                    }
+                  ],
+                  [
+                    "failure_kind",
+                    {
+                      "Finite": {
+                        "discriminant": 0,
+                        "payload": [],
+                        "type_id": "mncs:0.2:finite-type:mncs.test.assertions::FailureKind",
+                        "variant_id": "mncs:0.2:finite-variant:mncs.test.assertions::FailureKind::NoFailure"
+                      }
+                    }
+                  ],
+                  [
+                    "failures",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 0
+                      }
+                    }
+                  ],
+                  [
+                    "verdict",
+                    {
+                      "Finite": {
+                        "discriminant": 0,
+                        "payload": [],
+                        "type_id": "mncs:0.2:finite-type:mncs.test.assertions::Verdict",
+                        "variant_id": "mncs:0.2:finite-variant:mncs.test.assertions::Verdict::PASS"
+                      }
+                    }
+                  ],
+                  [
+                    "verdict_code",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 0
+                      }
+                    }
+                  ]
+                ],
+                "name": "TestResult",
+                "type_id": "mncs:0.2:record-type:mncs.test.assertions::TestResult::actual%3Ai64%3Bassertion_code%3Au64%3Bassertions%3Au64%3Bexpected%3Ai64%3Bfailure_code%3Au64%3Bfailure_kind%3AFailureKind%3Bfailures%3Au64%3Bverdict%3AVerdict%3Bverdict_code%3Au64%3B"
+              }
+            }
+          ],
+          "snapshot": [
+            [
+              "00_9456ccc069591b3dc2a53af64d3a196e98162d2f8d640410ae50f5487570919b.mncs",
+              "9456ccc069591b3dc2a53af64d3a196e98162d2f8d640410ae50f5487570919b"
+            ],
+            [
+              "01_d538b418262610a14242404dc6094bc8daac2746fa3f58c04b8cb807d5f61199.mncs",
+              "d538b418262610a14242404dc6094bc8daac2746fa3f58c04b8cb807d5f61199"
+            ],
+            [
+              "02_b77d28a6f94ef08825b0ceefccb7c93b6f579b50651cd52e255f4bc89adf36af.mncs",
+              "b77d28a6f94ef08825b0ceefccb7c93b6f579b50651cd52e255f4bc89adf36af"
+            ],
+            [
+              "03_e5b4f4ce186c64cd3bdf05b301d87747dab57e3afa9d7aa5e4da3bfcf2a8a289.mncs",
+              "e5b4f4ce186c64cd3bdf05b301d87747dab57e3afa9d7aa5e4da3bfcf2a8a289"
+            ],
+            [
+              "04_7f2450aa0fc8e047c365fa78ae09d2dad58f43ee46512beff5d05b3092eb1e68.mncs",
+              "80cf805b0c3962f8d1ef8a251aebd8f52c38780720b567dad765322efcea9d8c"
+            ]
+          ]
+        },
+        "scalar": {
+          "artifact": "sha256:c84975e9391f4381109f00fb5783c8021771f0fe1310041e4629349b0fcd6279",
+          "returned": [
+            {
+              "Record": {
+                "fields": [
+                  [
+                    "actual",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": true,
+                        "value": 1
+                      }
+                    }
+                  ],
+                  [
+                    "assertion_code",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 20103
+                      }
+                    }
+                  ],
+                  [
+                    "assertions",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 1
+                      }
+                    }
+                  ],
+                  [
+                    "expected",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": true,
+                        "value": 1
+                      }
+                    }
+                  ],
+                  [
+                    "failure_code",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 0
+                      }
+                    }
+                  ],
+                  [
+                    "failure_kind",
+                    {
+                      "Finite": {
+                        "discriminant": 0,
+                        "payload": [],
+                        "type_id": "mncs:0.2:finite-type:mncs.test.assertions::FailureKind",
+                        "variant_id": "mncs:0.2:finite-variant:mncs.test.assertions::FailureKind::NoFailure"
+                      }
+                    }
+                  ],
+                  [
+                    "failures",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 0
+                      }
+                    }
+                  ],
+                  [
+                    "verdict",
+                    {
+                      "Finite": {
+                        "discriminant": 0,
+                        "payload": [],
+                        "type_id": "mncs:0.2:finite-type:mncs.test.assertions::Verdict",
+                        "variant_id": "mncs:0.2:finite-variant:mncs.test.assertions::Verdict::PASS"
+                      }
+                    }
+                  ],
+                  [
+                    "verdict_code",
+                    {
+                      "Integer": {
+                        "bits": 64,
+                        "signed": false,
+                        "value": 0
+                      }
+                    }
+                  ]
+                ],
+                "name": "TestResult",
+                "type_id": "mncs:0.2:record-type:mncs.test.assertions::TestResult::actual%3Ai64%3Bassertion_code%3Au64%3Bassertions%3Au64%3Bexpected%3Ai64%3Bfailure_code%3Au64%3Bfailure_kind%3AFailureKind%3Bfailures%3Au64%3Bverdict%3AVerdict%3Bverdict_code%3Au64%3B"
+              }
+            }
+          ],
+          "snapshot": [
+            [
+              "00_9456ccc069591b3dc2a53af64d3a196e98162d2f8d640410ae50f5487570919b.mncs",
+              "9456ccc069591b3dc2a53af64d3a196e98162d2f8d640410ae50f5487570919b"
+            ],
+            [
+              "01_d538b418262610a14242404dc6094bc8daac2746fa3f58c04b8cb807d5f61199.mncs",
+              "d538b418262610a14242404dc6094bc8daac2746fa3f58c04b8cb807d5f61199"
+            ],
+            [
+              "02_b77d28a6f94ef08825b0ceefccb7c93b6f579b50651cd52e255f4bc89adf36af.mncs",
+              "b77d28a6f94ef08825b0ceefccb7c93b6f579b50651cd52e255f4bc89adf36af"
+            ],
+            [
+              "03_e5b4f4ce186c64cd3bdf05b301d87747dab57e3afa9d7aa5e4da3bfcf2a8a289.mncs",
+              "e5b4f4ce186c64cd3bdf05b301d87747dab57e3afa9d7aa5e4da3bfcf2a8a289"
+            ],
+            [
+              "04_7f2450aa0fc8e047c365fa78ae09d2dad58f43ee46512beff5d05b3092eb1e68.mncs",
+              "80cf805b0c3962f8d1ef8a251aebd8f52c38780720b567dad765322efcea9d8c"
+            ]
+          ]
+        }
+      }
+    }
+  }
+}

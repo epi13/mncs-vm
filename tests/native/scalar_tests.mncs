@@ -50,6 +50,7 @@ test signed_arithmetic_and_comparisons() -> (result: TestResult) {
     return from_assertion(equals_bool(
         true,
         !r_min_div.ok && r_min_div.outcome.kind == 1
+            && scalar.signed_min(64) == -9223372036854775808
             && r_sat.ok && r_sat.value.scalar == 127
             && r_wrap.ok && r_wrap.value.scalar == 128
             && r_lt.ok && r_lt.value.scalar == 1,
@@ -58,13 +59,8 @@ test signed_arithmetic_and_comparisons() -> (result: TestResult) {
 }
 
 test float_and_byte_seq_compare() -> (result: TestResult) {
-    let n1: u64 = 1;
-    let n2: u64 = 2;
-    let n3: u64 = 3;
-    let n4: u64 = 4;
-    let n5: u64 = 5;
-    let f1: types.VmValue = types.float_value((n3 as f64) / (n2 as f64));
-    let f2: types.VmValue = types.float_value((n5 as f64) / (n2 as f64));
+    let f1: types.VmValue = types.float_value(1.5);
+    let f2: types.VmValue = types.float_value(2.5);
     let f0: types.VmValue = types.float_value(0.0);
     let r_add: scalar.ScalarResult = scalar.eval_float_op(1, f1, f2);
     let r_div0: scalar.ScalarResult = scalar.eval_float_op(4, f1, f0);
@@ -81,10 +77,10 @@ test float_and_byte_seq_compare() -> (result: TestResult) {
     let r_seq_lt: scalar.ScalarResult = scalar.eval_byte_seq_cmp(3, s_ab, s_ac, a4.pool);
     return from_assertion(equals_bool(
         true,
-        r_add.ok && r_add.value.float_val == (n4 as f64)
+        r_add.ok && r_add.value.float_val == 4.0
             && !r_div0.ok && r_div0.outcome.kind == 1
-            && r_neg.ok && r_neg.value.float_val == (0.0 - ((n3 as f64) / (n2 as f64)))
-            && r_cos0.ok && r_cos0.value.float_val == (n1 as f64)
+            && r_neg.ok && r_neg.value.float_val == (0.0 - 1.5)
+            && r_cos0.ok && r_cos0.value.float_val == 1.0
             && r_seq_lt.ok && r_seq_lt.value.scalar == 1,
         20103
     ));
