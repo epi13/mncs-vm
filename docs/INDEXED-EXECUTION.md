@@ -354,3 +354,22 @@ An empty stream has no descriptors. Only the final page may be short.
 Use stream_host.run for the live workspace adapter. The direct
 entry returns completed captures. It does not expose incremental lifecycle
 windows.
+
+### Direct live observations
+
+The direct process_host.run entry accepts a provider budget of 0 through
+4194304 bytes per stream for standard run and start. It reserves only
+min(limit, 1024) bytes per stream in the VM for the standard flat result
+or lifecycle observation. Each observation checks the previously observed
+prefix and writes only newly visible bytes. A truncation flag can mean
+the prefix is shorter than the captured stream. It does not by itself
+mean the provider exhausted its budget. The completed ProcessCapture
+path retains its separate pool admission rules.
+
+The progress fixture starts two writers under one program grant. A
+separate invocation of that same test target waits for both writes.
+The guest observes one random byte on each of two different pipes and
+passes them to a release invocation. The writers compare their own byte
+before filling both streams and exiting. The target owns the test files
+in a private directory. The VM has no filesystem grant. Denying observe
+must prevent release and unwind both handles.

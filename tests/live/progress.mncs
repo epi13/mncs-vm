@@ -1,0 +1,55 @@
+mncs 0.19;
+
+// Only bytes observed from both running children can release their writers.
+module mncs.vm.live.progress;
+
+use mncs.std.process.v1 as proc;
+
+fn default_envelope() -> (result: proc.ProcessResourceEnvelope) {
+    return proc.ProcessResourceEnvelope {
+        memory_high_bytes: 0,
+        memory_max_bytes: 0,
+        swap_max_bytes: 0,
+        has_swap_max: false,
+        process_max: 0
+    };
+}
+
+fn collect(
+    program: [byte; up_to 1024],
+    arg0: [byte; up_to 1024],
+    cwd: [byte; up_to 1024],
+    deadline_ms: u64
+) -> (result: u64)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let req: proc.ProcessRequest = proc.ProcessRequest {
+        program: program,
+        argv: [arg0],
+        argv_count: 1,
+        current_dir: cwd,
+        environment: [],
+        environment_count: 0,
+        resources: default_envelope(),
+        stdin: [65],
+        stdin_chunks: [],
+        stdin_chunk_count: 0,
+        stdout_limit: 4096,
+        stderr_limit: 4096,
+        deadline_ms: deadline_ms
+    };
+    let a: proc.ProcessStartResult = proc.start(req);
+    let b: proc.ProcessStartResult = proc.start(proc.ProcessRequest { ..req, stdin: [66] });
+    let gate: proc.ProcessRequest = proc.ProcessRequest { ..req, stdin: [87], stdout_limit: 0, stderr_limit: 0 };
+    let _wait: proc.ProcessResult = proc.run(gate);
+    let x: proc.ProcessObservation = proc.observe(a.handle);
+    let y: proc.ProcessObservation = proc.observe(b.handle);
+    if x.stdout.len != 1 || y.stderr.len != 1 { return 1; }
+    let _send: proc.ProcessResult = proc.run(proc.ProcessRequest { ..gate, stdin: [82,x.stdout[0],y.stderr[0]] });
+    let second: proc.ProcessObservation = proc.reap(b.handle);
+    let first: proc.ProcessObservation = proc.reap(a.handle);
+    if !first.success || !second.success { return 2; }
+    if !first.stdout_truncated || !second.stderr_truncated { return 3; }
+    return (first.stdout[1023] as u64)*256 + (second.stderr[1023] as u64);
+}

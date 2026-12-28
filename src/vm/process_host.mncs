@@ -85,6 +85,12 @@ fn report(o: Owner, index: u64, c: Child, inst: bc.InstrDef, r: proc.ProcessObse
     return commit(updated,inst,obs);
 }
 
+// Standard flat results and lifecycle snapshots expose the same bounded
+// prefix. ProcessCapture instead allocates descriptors and all page bytes.
+fn window(limit: u64) -> (result: u64) {
+    return select(limit > 1024,1024,limit);
+}
+
 fn invoke(o: Owner, inst: bc.InstrDef, arg: types.VmValue, binding: Binding) -> (result: Owner)
     capability process_capability
     effect process_run authorized_by process_capability
@@ -92,9 +98,11 @@ fn invoke(o: Owner, inst: bc.InstrDef, arg: types.VmValue, binding: Binding) -> 
     let op: u64 = inst.aux2;
     let pool: types.ValuePool = o.vm.pool;
     if op == 32 || op == 33 {
-        let launch: values.Launch = values.decode(pool,arg);
+        let launch: values.Launch = values.decode_limits(pool,arg,4194304);
         if !launch.valid { return refuse(o,inst,true); }
         if op == 32 {
+            let n: u64 = window(launch.request.stdout_limit) + window(launch.request.stderr_limit);
+            if pool.len + n + 9 > types.pool_capacity() { return halt(o,types.outcome_budget_exhausted(2)); }
             let r: proc.ProcessResult = proc.run(launch.request);
             return commit(o,inst,values.completed(pool,r));
         }
@@ -324,8 +332,10 @@ fn begin(o: Owner, inst: bc.InstrDef, binding: Binding, request: proc.ProcessReq
     let slot: u64 = find(o.children,0);
     if slot == 4 { return refuse(o,inst,true); }
     if o.vm.envelope.effects_limit - o.vm.usage.effects < reserve(o.children) + 2 { return halt(o,types.outcome_budget_exhausted(3)); }
-    let stdout: values.Capture = values.capture(pool.len,request.stdout_limit);
-    let stderr: values.Capture = values.capture(pool.len + stdout.limit,request.stderr_limit);
+    // The provider owns the capture budget. Only the materialized
+    // ProcessObservation prefix occupies the session's value pool.
+    let stdout: values.Capture = values.capture(pool.len,window(request.stdout_limit));
+    let stderr: values.Capture = values.capture(pool.len + stdout.limit,window(request.stderr_limit));
     let end: u64 = stderr.base + stderr.limit;
     if end + 39 > types.pool_capacity() { return halt(o,types.outcome_budget_exhausted(2)); }
     let reserved: types.ValuePool = types.ValuePool { ..pool, len: end };

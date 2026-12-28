@@ -28,3 +28,9 @@ test exit_requires_authoritative_status() -> (result: TestResult) {
         && !life.definitive(proc.ProcessStatus.Unknown,true,true,0,true)
         && !life.definitive(proc.ProcessStatus.Cancelled,true,true,0,true),20921));
 }
+
+test observation_window_is_independent_of_provider_budget() -> (result: TestResult) {
+    return from_assertion(equals_bool(true,host.window(0) == 0 && host.window(1023) == 1023
+        && host.window(1024) == 1024 && host.window(1025) == 1024
+        && host.window(4194304) == 1024,20922));
+}
