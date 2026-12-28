@@ -373,3 +373,12 @@ passes them to a release invocation. The writers compare their own byte
 before filling both streams and exiting. The target owns the test files
 in a private directory. The VM has no filesystem grant. Denying observe
 must prevent release and unwind both handles.
+
+The live rounds fixture exercises repeated observations on the same two
+handles. Each writer adds 256 random bytes to its own pipe and waits for
+the guest to relay the last byte of that segment. The guest checks both
+cumulative lengths at 256, 512, 768 and 1024, then reaps in reverse order.
+The compiler process_runtime harness also builds a two-round variant that
+returns with both handles outstanding. The session must report provider
+failure and charge both cancellations and both reaps. This fixture covers
+incremental consumption within the flat window only.
