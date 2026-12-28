@@ -1,0 +1,319 @@
+#!/usr/bin/env -S mncs-gen10 run-launcher
+{
+  "schema_version": "mncs.launcher/1",
+  "descriptor": "../applications/launcher.json",
+  "step_budget": 2000000,
+  "inspect_arguments": 1,
+  "routes": {
+    "debug-dag-tests": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "test",
+        {
+          "relative": "../tests/native/debug_dag_tests.mncs"
+        },
+        "--library",
+        {
+          "relative": "../src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib/library"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test/native"
+        }
+      ]
+    },
+    "engine-tests": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "test",
+        {
+          "relative": "../tests/native/engine_tests.mncs"
+        },
+        "--library",
+        {
+          "relative": "../src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib/library"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test/native"
+        }
+      ]
+    },
+    "indexed-fs-tests": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "test",
+        {
+          "relative": "../tests/native/indexed_fs_tests.mncs"
+        },
+        "--library",
+        {
+          "relative": "../src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib/library"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test/native"
+        }
+      ]
+    },
+    "loader-alpine-tests": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "test",
+        {
+          "relative": "../tests/native/loader_alpine_tests.mncs"
+        },
+        "--library",
+        {
+          "relative": "../src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib/library"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test/native"
+        }
+      ]
+    },
+    "policy-tests": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "test",
+        {
+          "relative": "../tests/native/policy_tests.mncs"
+        },
+        "--library",
+        {
+          "relative": "../src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib/library"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test/native"
+        }
+      ]
+    },
+    "process-owner-tests": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "test",
+        {
+          "relative": "../tests/native/process_owner_tests.mncs"
+        },
+        "--library",
+        {
+          "relative": "../src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib/library"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test/native"
+        }
+      ]
+    },
+    "process-stream-tests": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "test",
+        {
+          "relative": "../tests/native/process_stream_tests.mncs"
+        },
+        "--library",
+        {
+          "relative": "../src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib/library"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test/native"
+        }
+      ]
+    },
+    "process-values-tests": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "test",
+        {
+          "relative": "../tests/native/process_values_tests.mncs"
+        },
+        "--library",
+        {
+          "relative": "../src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib/library"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test/native"
+        }
+      ]
+    },
+    "scalar-tests": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "test",
+        {
+          "relative": "../tests/native/scalar_tests.mncs"
+        },
+        "--library",
+        {
+          "relative": "../src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib/library"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test/native"
+        }
+      ]
+    },
+    "session-cli-tests": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "test",
+        {
+          "relative": "../tests/native/session_cli_tests.mncs"
+        },
+        "--library",
+        {
+          "relative": "../src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib/library"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test/native"
+        }
+      ]
+    },
+    "inspect": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "call",
+        {
+          "relative": "../src/vm/cli.mncs"
+        },
+        "--module",
+        "mncs.vm.cli.v1",
+        "--function",
+        "describe_runtime",
+        "--library",
+        {
+          "relative": "../src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib/library"
+        }
+      ]
+    },
+    "admit": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "call",
+        {
+          "relative": "../src/vm/loader.mncs"
+        },
+        "--module",
+        "mncs.vm.loader.v1",
+        "--function",
+        "decode_bytecode",
+        "--library",
+        {
+          "relative": "../src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib/library"
+        }
+      ]
+    },
+    "call": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "call",
+        {
+          "relative": "../src/vm/cli.mncs"
+        },
+        "--module",
+        "mncs.vm.cli.v1",
+        "--function",
+        "run_bytecode",
+        "--library",
+        {
+          "relative": "../src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib/library"
+        }
+      ]
+    },
+    "build": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "compile",
+        {
+          "relative": "../src/vm/cli.mncs"
+        },
+        "--emit",
+        "backend",
+        "--target",
+        "mncs-research-bytecode"
+      ],
+      "prepend_paths": {
+        "MNCS_LIBRARY_PATH": [
+          {
+            "relative": "../src"
+          },
+          {
+            "relative": "../../mncs-stdlib/library"
+          }
+        ]
+      }
+    }
+  }
+}

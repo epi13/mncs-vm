@@ -1,0 +1,97 @@
+name: Native VM
+on:
+  push:
+    branches: [main, 'native/phase1-vm-*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      MNCS_NATIVE_APPLICATION_CACHE_DIR: ${{ github.workspace }}/compiler-cache
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: mncs-vm
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: epi13/mncs-stdlib
+          ref: f04c01fb8b7729b1fd00b4419b462c411f2c4413
+          path: mncs-stdlib
+          sparse-checkout: library
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: epi13/mncs-language
+          ref: f06513c35583ab74258b360ca4a903d9b487f14f
+          path: bootstrap
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: epi13/mncs-compiler
+          ref: 9ccfdb1917e0ae05fdb7394cf05e5e25cd3d6bf4
+          path: compiler
+          sparse-checkout: bootstrap/gen10
+          persist-credentials: false
+      - name: Apply Compiler updates including drive-letter library resolution
+        working-directory: bootstrap
+        shell: bash
+        run: |
+          for patch in windows-publication owned-admission paged-observation application-stdin static-proofs native-call-files native-cache-lock inventory-closure test-receipt; do
+            git apply --cached "../compiler/bootstrap/gen10/$patch.patch"
+          done
+          git checkout-index -f -a
+      - uses: actions/checkout@v6
+        with:
+          repository: epi13/mncs-test
+          ref: 201ebfdb0b837125c7ed582daba7f9ea0a3999f6
+          path: mncs-test
+          sparse-checkout: native
+          persist-credentials: false
+      - name: Build Gen-10
+        working-directory: bootstrap
+        run: cargo build --locked --release -p mncs-cli
+      - name: Verify native vm
+        shell: bash
+        working-directory: mncs-vm
+        run: |
+          cli=../bootstrap/target/release/mncs
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            ln -s mncs ../bootstrap/target/release/mncs-gen10
+            export PATH="$PWD/../bootstrap/target/release:$PATH"
+            runner=()
+          else
+            runner=("$cli" run-launcher)
+          fi
+          mkdir -p target/receipts
+          if "${runner[@]}" bin/mncs-vm unknown; then exit 1; fi
+          while read -ra cmd; do
+            echo "${cmd[1]}"
+            "${runner[@]}" "${cmd[@]}" </dev/null > "target/receipts/${cmd[1]}.json"
+          done < <(jq -r '.contracts.tests[].command.argv|@tsv' .mncs/project.json | tr -d '\r')
+          jq -se 'length==10 and ([.[].summary.passed]|add)==41 and all(.[]; .verdict=="PASS" and .execution.fallback==false and .execution.host_subprocesses==0 and .summary.passed==.selection.available_test_count)' target/receipts/*-tests.json
+          for route in inspect admit call; do
+            jq -e 'select(.status=="returned" and .call.status=="returned") |
+              .call.returned[0].record.fields | map({key:.[0],value:.[1]}) | from_entries' "target/receipts/$route.json" > "target/$route.json"
+          done
+          jq -e '.native_mncs.boolean.value==true and .artifact_schema_version.integer.value==1' target/inspect.json
+          jq -e '.ok.boolean.value==false and .status.integer.value==1' target/admit.json
+          jq -e '.admitted.boolean.value==false and .has_returned.boolean.value==false and .admission_status.integer.value==1' target/call.json
+          jq -e 'select(.status=="completed" or .status=="completed_with_unresolved_obligations") | {identity,status}' target/receipts/build.json > target/build-summary.json
+          jq -e '.backend.name=="mncs-research-bytecode" and (.identity|length)>0' target/vm-build/backend.json
+          mv target/build-summary.json target/receipts/build.json
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: vm-${{ matrix.os }}
+          path: mncs-vm/target/receipts/*.json
+          if-no-files-found: error

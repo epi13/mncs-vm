@@ -8,7 +8,59 @@ Canonical machine-native virtual machine and execution runtime for MNCS bytecode
 Canonical machine-native virtual machine and execution runtime for MNCS bytecode: deterministic core execution preserving explicit contracts, effects, capabilities, bounds, identity, and evidence.
 
 ```bash
-MNCS_COMPILER_CHECKOUT=../mncs-compiler MNCS_COMPILER_GENERATION=10 ../mncs-test/bin/mncs-test gen9 --dependency src/vm/policy.mncs tests/native/policy_tests.mncs
+bin/mncs-vm debug-dag-tests --step-budget 100000000 --format json
+```
+
+```bash
+bin/mncs-vm engine-tests --step-budget 100000000 --format json
+```
+
+```bash
+bin/mncs-vm indexed-fs-tests --step-budget 100000000 --format json
+```
+
+```bash
+bin/mncs-vm loader-alpine-tests --step-budget 100000000 --format json
+```
+
+```bash
+bin/mncs-vm policy-tests --step-budget 100000000 --format json
+```
+
+```bash
+bin/mncs-vm process-owner-tests --step-budget 100000000 --format json
+```
+
+```bash
+bin/mncs-vm process-stream-tests --step-budget 100000000 --format json
+```
+
+```bash
+bin/mncs-vm process-values-tests --step-budget 100000000 --format json
+```
+
+```bash
+bin/mncs-vm scalar-tests --step-budget 100000000 --format json
+```
+
+```bash
+bin/mncs-vm session-cli-tests --step-budget 100000000 --format json
+```
+
+```bash
+bin/mncs-vm inspect --args tests/inspect-args.json --step-budget 100000000
+```
+
+```bash
+bin/mncs-vm admit --args tests/admit-args.json --step-budget 100000000
+```
+
+```bash
+bin/mncs-vm call --args tests/call-args.json --step-budget 100000000
+```
+
+```bash
+bin/mncs-vm build --output-dir target/vm-build --quiet
 ```
 
 Declared capabilities (declarations do not establish execution health):
@@ -28,42 +80,29 @@ Canonical machine-native virtual machine and execution runtime for MNCS bytecode
 
 `mncs-vm` is the execution layer between compiler-produced MNCS VM artifacts and the wider MNCS runtime environment. It is intended to provide a deterministic core execution model, explicit nondeterminism/effect boundaries, capability enforcement, bounded resource accounting, runtime memory semantics, call/task scheduling, structured failure, and identity-preserving observations that other MNCS systems can inspect and verify.
 
-The one-shot `mncs-vm run --provider CAP=FILE` adapter accepts legacy constant-output provider files and the versioned `mncs.vm.structured-file-provider/1` and `/2` contracts. The structured-file provider binds one admitted capability to one exact read path/schema and one (`/1`) or several (`/2`) exact create-only write paths/schemas. Its hard limits are 2 MiB per read and 512 KiB per write; configuration can lower these limits but cannot raise them. The adapter transfers typed `ExecutionValue` JSON and does not implement application policy. `mncs.vm.structured-digest-provider/1` binds a digest capability to the exact admitted artifact and calls Language's type-directed canonical projection using the verified operand type from selected SSA.
+## Run the native VM
 
-This repository began documentation-first; campaign 1 built the first executable foundation (see "Implemented state" below). The research-bytecode interpreter inside `mncs-language` was not copied: it serves as a read-only differential oracle while the VM executes through its own engine under VM-owned runtime rules.
+Install Gen-10 as `mncs-gen10` on PATH with sibling `mncs-stdlib` and
+`mncs-test` checkouts. CI pins both. On Windows prefix the commands
+above with `mncs-gen10.exe run-launcher`. Work from the checkout root.
 
-## Implemented state (campaign 1)
+| Route | Native operation | Typed arguments |
+|---|---|---|
+| inspect | `cli.describe_runtime` | Empty list |
+| admit | `loader.decode_bytecode` | One sequence of up to 4096 image bytes |
+| call | `cli.run_bytecode` | Image, callable hash, three unsigned scalar slots, argument count |
+| build | Gen-10 compilation of `src/vm/cli.mncs` | Output directory for the research-bytecode artifact |
 
-One Rust crate (`cargo test` is the fast loop, ~30 tests):
+The admission and call fixtures intentionally supply empty images. Check
+the returned record for rejection even when the function itself returned
+normally. The loader and session suites also exercise valid programs.
+The build emits a compiler backend artifact. For standalone execution
+see [the bootstrap guide](docs/BOOTSTRAP.md). Compiler proof obligations
+can remain unresolved after successful execution.
 
-- `mncs.vm.artifact/1` canonical artifact with content identity, identity-bound callables, declared bounds/capabilities, and an SSA code section;
-- loader/admission with typed refusals (malformed, unsupported, unresolved, incompatible, identity-mismatch);
-- reference engine over the admitted SSA subset (integers via upstream evaluation, calls, branches, records, finite values, sequences, bounded iteration, effects, provider-dispatched host calls);
-- enforced resource envelopes (steps, call depth, memory cells, effects, iterations);
-- capability allow/deny with fail-closed dispatch and provider boundary;
-- structured outcomes plus `ExecutionRecord` evidence with digests;
-- differential agreement with the unmodified research interpreter over `tests/corpus/`;
-- shared MNCS policy for request/resource resolution, call selection, terminal classification, and artifact compatibility;
-- six upstream pressure records in `pressures/` (the compiler/language agent's intake).
-
-```bash
-cargo test --offline        # full suite: admission, execution, differential, resources, capabilities
-python3 scripts/run_tests.py  # same suite plus evidence validation
-cargo run --offline --example dump -- <corpus.mncs>  # inspect admitted SSA
-```
-
-Read-only upstream constraint honored: `mncs-language` and `mncs-compiler` were inspected, never modified. Everything the VM could not do without an upstream change is a pressure record, not a workaround.
-
-## Direct path cleanup (2026-10-05)
-
-The compiler-owned direct emitter is shared by the pinned probe and all VM
-harness tests. `migrate.rs` and its consumers are removed. Frozen artifacts
-use lossless shared-node SSA encoding; admission builds immutable execution
-indexes once. Batch calls carry canonical compiler execution requests, so
-request budgets flow into VM enforcement without a second driver constant.
-See [the encoding contract](docs/SSA-ENCODING.md) and
-[request integration](docs/INTEGRATION.md). Measured results and scoped
-limitations live in the sibling compiler's `evidence/VM-EFFICIENCY.md`.
+The retired Python and Cargo providers are no longer available.
+Use the typed argument files in `tests/` with the native routes above.
+The ten suites exercise the canonical runtime under `src/vm/`.
 
 ## What this repository owns
 
@@ -245,8 +284,6 @@ docs/ARCHITECTURE.md
 docs/INTEGRATION.md
     contracts and migration boundaries with the wider MNCS family
 ```
-
-Implementation status: the artifact contract, admission, reference engine, capabilities, resources, sessions, evidence, and the live-debug contract (`mncs.vm.debug/1` with the `mncs-vm run` / `mncs-vm debug` binary) are implemented in `src/` with conformance suites in `tests/`. `python3 scripts/run_tests.py` is the fast verification loop. New work should extend the implemented contracts and their tests rather than re-surveying from scratch; pressures live in `pressures/`.
 
 ## Definition of a healthy foundation
 

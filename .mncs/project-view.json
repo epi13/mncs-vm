@@ -3,156 +3,144 @@
     {
       "contract": "vm-artifact",
       "fingerprint_sources": [
-        "src/"
+        "src/",
+        "bin/mncs-vm",
+        "applications/"
       ],
       "kind": "execution-runtime",
       "stability": "experimental",
       "version": "0.1.0"
     },
     {
-      "artifact_contract": {
-        "artifact_schema": "mncs.vm.artifact/1",
-        "debug_schema": "mncs.vm.debug/1",
-        "execution_request_schema": "0.1",
-        "session_schema": "mncs.vm.session/1",
-        "ssa_schema": "0.5",
-        "vm_contract": "mncs.vm/0.1"
-      },
       "contract": "vm-runtime",
       "effects": [
         "read"
       ],
       "fingerprint_sources": [
         "src/",
-        "python/mncs_vm_client/",
-        "tools/provider.py"
+        "bin/mncs-vm",
+        "applications/"
       ],
       "invocation": {
         "fixed_argv": [
           "inspect"
         ],
-        "kind": "python",
-        "path": "tools/provider.py",
-        "toolchain": {
-          "path": "target/debug/mncs-vm",
-          "repository": "mncs-vm"
-        },
-        "toolchain_env": "MNCS_VM_BIN"
+        "kind": "executable",
+        "path": "bin/mncs-vm",
+        "timeout_seconds": 900
       },
       "kind": "execution-runtime-provider",
       "stability": "experimental",
       "version": "1"
     },
     {
-      "artifact_contract": {
-        "artifact_schema": "mncs.vm.artifact/1",
-        "debug_schema": "mncs.vm.debug/1",
-        "execution_request_schema": "0.1",
-        "session_schema": "mncs.vm.session/1",
-        "ssa_schema": "0.5",
-        "vm_contract": "mncs.vm/0.1"
-      },
       "contract": "vm-admission",
       "effects": [
         "read"
       ],
       "fingerprint_sources": [
         "src/",
-        "python/mncs_vm_client/",
-        "tools/provider.py"
+        "bin/mncs-vm",
+        "applications/"
       ],
       "invocation": {
         "fixed_argv": [
           "admit"
         ],
-        "kind": "python",
-        "path": "tools/provider.py",
-        "toolchain": {
-          "path": "target/debug/mncs-vm",
-          "repository": "mncs-vm"
-        },
-        "toolchain_env": "MNCS_VM_BIN"
+        "kind": "executable",
+        "path": "bin/mncs-vm",
+        "timeout_seconds": 900
       },
       "kind": "execution-runtime-provider",
       "stability": "experimental",
       "version": "1"
     },
     {
-      "artifact_contract": {
-        "artifact_schema": "mncs.vm.artifact/1",
-        "debug_schema": "mncs.vm.debug/1",
-        "execution_request_schema": "0.1",
-        "session_schema": "mncs.vm.session/1",
-        "ssa_schema": "0.5",
-        "vm_contract": "mncs.vm/0.1"
-      },
       "contract": "vm-call",
       "effects": [
         "execute"
       ],
       "fingerprint_sources": [
         "src/",
-        "python/mncs_vm_client/",
-        "tools/provider.py"
+        "bin/mncs-vm",
+        "applications/"
       ],
       "invocation": {
         "fixed_argv": [
           "call"
         ],
-        "kind": "python",
-        "path": "tools/provider.py",
-        "toolchain": {
-          "path": "target/debug/mncs-vm",
-          "repository": "mncs-vm"
-        },
-        "toolchain_env": "MNCS_VM_BIN"
+        "kind": "executable",
+        "path": "bin/mncs-vm",
+        "timeout_seconds": 900
       },
       "kind": "execution-runtime-provider",
       "stability": "experimental",
       "version": "1"
     },
     {
-      "artifact_contract": {
-        "receipt_schema": "mncs.vm-build-receipt/1",
-        "runtime_schema": "mncs.vm.runtime-provider/1"
-      },
       "contract": "vm-build",
       "effects": [
         "write"
       ],
       "fingerprint_sources": [
-        "Cargo.toml",
-        "Cargo.lock",
-        "build.rs",
         "src/",
-        "python/mncs_vm_client/",
-        "tools/provider.py"
+        "bin/mncs-vm",
+        "applications/"
       ],
       "invocation": {
         "fixed_argv": [
           "build"
         ],
-        "kind": "python",
-        "path": "tools/provider.py",
-        "toolchain": {
-          "path": "target/debug/mncs-vm",
-          "repository": "mncs-vm"
-        },
-        "toolchain_env": "MNCS_VM_BIN"
+        "kind": "executable",
+        "path": "bin/mncs-vm",
+        "timeout_seconds": 900
       },
       "kind": "build-provider",
       "stability": "experimental",
       "version": "1"
     }
   ],
-  "dependencies": [],
+  "dependencies": [
+    {
+      "contract": "mncs-stdlib.stdlib-source",
+      "envelope": {
+        "op": "any"
+      },
+      "evidence_refs": [
+        "src/vm/dag.mncs",
+        "src/vm/process_group.mncs",
+        "src/vm/process_host.mncs",
+        "src/vm/process_session.mncs",
+        "src/vm/process_stream.mncs",
+        "src/vm/process_values.mncs",
+        "src/vm/session.mncs",
+        "src/vm/stream_host.mncs",
+        "src/vm/stream_lanes.mncs",
+        "src/vm/stream_pair.mncs"
+      ],
+      "required": true,
+      "scope": "Native imports for process values, encoding and digests."
+    }
+  ],
   "entry": [
-    "cargo test --offline",
-    "python3 scripts/run_tests.py"
+    "bin/mncs-vm debug-dag-tests --step-budget 100000000 --format json",
+    "bin/mncs-vm engine-tests --step-budget 100000000 --format json",
+    "bin/mncs-vm indexed-fs-tests --step-budget 100000000 --format json",
+    "bin/mncs-vm loader-alpine-tests --step-budget 100000000 --format json",
+    "bin/mncs-vm policy-tests --step-budget 100000000 --format json",
+    "bin/mncs-vm process-owner-tests --step-budget 100000000 --format json",
+    "bin/mncs-vm process-stream-tests --step-budget 100000000 --format json",
+    "bin/mncs-vm process-values-tests --step-budget 100000000 --format json",
+    "bin/mncs-vm scalar-tests --step-budget 100000000 --format json",
+    "bin/mncs-vm session-cli-tests --step-budget 100000000 --format json",
+    "bin/mncs-vm inspect --args tests/inspect-args.json --step-budget 100000000",
+    "bin/mncs-vm admit --args tests/admit-args.json --step-budget 100000000",
+    "bin/mncs-vm call --args tests/call-args.json --step-budget 100000000",
+    "bin/mncs-vm build --output-dir target/vm-build --quiet"
   ],
   "purpose": "Canonical machine-native virtual machine and execution runtime for MNCS bytecode: deterministic core execution preserving explicit contracts, effects, capabilities, bounds, identity, and evidence.",
   "repository": "mncs-vm",
   "schema_version": "mncs.project-view/1",
-  "source_identity": "sha256:9a1fa9bee8afa3cc6c6b9f863ece4fe27a602e0b8202c1274f960d929a96cea1",
+  "source_identity": "sha256:5c2025f3df77905ecc5873fffc0756acac08c48aa3f600e20f01e4b5dc63cab7",
   "structure": {}
 }

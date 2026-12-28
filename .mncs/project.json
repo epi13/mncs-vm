@@ -1,7 +1,7 @@
 {
   "schema_version": "mncs-family.repository-manifest/v0alpha1",
   "repository": "mncs-vm",
-  "revision": 5,
+  "revision": 6,
   "manifest_location": "in-repository",
   "authority": {
     "note": "VM owns the execution semantics of the MNCS-native virtual machine over frozen artifacts; it does not own source semantics, storage, placement, scheduling, testing, or model/provenance policy."
@@ -15,7 +15,8 @@
         "stability": "experimental",
         "fingerprint_sources": [
           "src/",
-          "native/"
+          "bin/mncs-vm",
+          "applications/"
         ]
       },
       {
@@ -26,31 +27,18 @@
         "effects": [
           "read"
         ],
-        "artifact_contract": {
-          "artifact_schema": "mncs.vm.artifact/1",
-          "ssa_schema": "0.5",
-          "vm_contract": "mncs.vm/0.1",
-          "session_schema": "mncs.vm.session/1",
-          "execution_request_schema": "0.1",
-          "debug_schema": "mncs.vm.debug/1"
-        },
         "fingerprint_sources": [
           "src/",
-          "native/",
-          "python/mncs_vm_client/",
-          "tools/provider.py"
+          "bin/mncs-vm",
+          "applications/"
         ],
         "invocation": {
-          "kind": "python",
-          "path": "tools/provider.py",
+          "kind": "executable",
+          "path": "bin/mncs-vm",
           "fixed_argv": [
             "inspect"
           ],
-          "toolchain": {
-            "repository": "mncs-vm",
-            "path": "target/debug/mncs-vm"
-          },
-          "toolchain_env": "MNCS_VM_BIN"
+          "timeout_seconds": 900
         }
       },
       {
@@ -61,31 +49,18 @@
         "effects": [
           "read"
         ],
-        "artifact_contract": {
-          "artifact_schema": "mncs.vm.artifact/1",
-          "ssa_schema": "0.5",
-          "vm_contract": "mncs.vm/0.1",
-          "session_schema": "mncs.vm.session/1",
-          "execution_request_schema": "0.1",
-          "debug_schema": "mncs.vm.debug/1"
-        },
         "fingerprint_sources": [
           "src/",
-          "native/",
-          "python/mncs_vm_client/",
-          "tools/provider.py"
+          "bin/mncs-vm",
+          "applications/"
         ],
         "invocation": {
-          "kind": "python",
-          "path": "tools/provider.py",
+          "kind": "executable",
+          "path": "bin/mncs-vm",
           "fixed_argv": [
             "admit"
           ],
-          "toolchain": {
-            "repository": "mncs-vm",
-            "path": "target/debug/mncs-vm"
-          },
-          "toolchain_env": "MNCS_VM_BIN"
+          "timeout_seconds": 900
         }
       },
       {
@@ -96,31 +71,18 @@
         "effects": [
           "execute"
         ],
-        "artifact_contract": {
-          "artifact_schema": "mncs.vm.artifact/1",
-          "ssa_schema": "0.5",
-          "vm_contract": "mncs.vm/0.1",
-          "session_schema": "mncs.vm.session/1",
-          "execution_request_schema": "0.1",
-          "debug_schema": "mncs.vm.debug/1"
-        },
         "fingerprint_sources": [
           "src/",
-          "native/",
-          "python/mncs_vm_client/",
-          "tools/provider.py"
+          "bin/mncs-vm",
+          "applications/"
         ],
         "invocation": {
-          "kind": "python",
-          "path": "tools/provider.py",
+          "kind": "executable",
+          "path": "bin/mncs-vm",
           "fixed_argv": [
             "call"
           ],
-          "toolchain": {
-            "repository": "mncs-vm",
-            "path": "target/debug/mncs-vm"
-          },
-          "toolchain_env": "MNCS_VM_BIN"
+          "timeout_seconds": 900
         }
       },
       {
@@ -131,22 +93,14 @@
         "effects": [
           "write"
         ],
-        "artifact_contract": {
-          "receipt_schema": "mncs.vm-build-receipt/1",
-          "runtime_schema": "mncs.vm.runtime-provider/1"
-        },
         "fingerprint_sources": [
-          "Cargo.toml",
-          "Cargo.lock",
-          "build.rs",
           "src/",
-          "native/",
-          "python/mncs_vm_client/",
-          "tools/provider.py"
+          "bin/mncs-vm",
+          "applications/"
         ],
         "invocation": {
-          "kind": "python",
-          "path": "tools/provider.py",
+          "kind": "executable",
+          "path": "bin/mncs-vm",
           "fixed_argv": [
             "build"
           ],
@@ -161,26 +115,269 @@
           "op": "any"
         },
         "required": true,
-        "scope": "The shared native VM policy imports mncs.std.text_scan.v1::equals and its mncs.core.bytes.v1 foundation; it owns request/resource resolution, call selection, terminal classification, and frozen-artifact compatibility.",
+        "scope": "Native imports for process values, encoding and digests.",
         "evidence_refs": [
-          "native/mncs/vm/request_policy.mncs",
-          "src/harness.rs",
-          "build.rs"
+          "src/vm/dag.mncs",
+          "src/vm/process_group.mncs",
+          "src/vm/process_host.mncs",
+          "src/vm/process_session.mncs",
+          "src/vm/process_stream.mncs",
+          "src/vm/process_values.mncs",
+          "src/vm/session.mncs",
+          "src/vm/stream_host.mncs",
+          "src/vm/stream_lanes.mncs",
+          "src/vm/stream_pair.mncs"
         ]
       }
     ],
     "tests": [
       {
-        "test": "vm-tests",
+        "test": "debug-dag-tests",
         "covers": [
           "vm-artifact"
         ],
         "obligation": "self",
         "command": {
           "argv": [
-            "cargo",
-            "test",
-            "--offline"
+            "bin/mncs-vm",
+            "debug-dag-tests",
+            "--step-budget",
+            "100000000",
+            "--format",
+            "json"
+          ],
+          "timeout_seconds": 600
+        }
+      },
+      {
+        "test": "engine-tests",
+        "covers": [
+          "vm-artifact"
+        ],
+        "obligation": "self",
+        "command": {
+          "argv": [
+            "bin/mncs-vm",
+            "engine-tests",
+            "--step-budget",
+            "100000000",
+            "--format",
+            "json"
+          ],
+          "timeout_seconds": 600
+        }
+      },
+      {
+        "test": "indexed-fs-tests",
+        "covers": [
+          "vm-artifact"
+        ],
+        "obligation": "self",
+        "command": {
+          "argv": [
+            "bin/mncs-vm",
+            "indexed-fs-tests",
+            "--step-budget",
+            "100000000",
+            "--format",
+            "json"
+          ],
+          "timeout_seconds": 600
+        }
+      },
+      {
+        "test": "loader-alpine-tests",
+        "covers": [
+          "vm-artifact"
+        ],
+        "obligation": "self",
+        "command": {
+          "argv": [
+            "bin/mncs-vm",
+            "loader-alpine-tests",
+            "--step-budget",
+            "100000000",
+            "--format",
+            "json"
+          ],
+          "timeout_seconds": 600
+        }
+      },
+      {
+        "test": "policy-tests",
+        "covers": [
+          "vm-artifact"
+        ],
+        "obligation": "self",
+        "command": {
+          "argv": [
+            "bin/mncs-vm",
+            "policy-tests",
+            "--step-budget",
+            "100000000",
+            "--format",
+            "json"
+          ],
+          "timeout_seconds": 600
+        }
+      },
+      {
+        "test": "process-owner-tests",
+        "covers": [
+          "vm-artifact"
+        ],
+        "obligation": "self",
+        "command": {
+          "argv": [
+            "bin/mncs-vm",
+            "process-owner-tests",
+            "--step-budget",
+            "100000000",
+            "--format",
+            "json"
+          ],
+          "timeout_seconds": 600
+        }
+      },
+      {
+        "test": "process-stream-tests",
+        "covers": [
+          "vm-artifact"
+        ],
+        "obligation": "self",
+        "command": {
+          "argv": [
+            "bin/mncs-vm",
+            "process-stream-tests",
+            "--step-budget",
+            "100000000",
+            "--format",
+            "json"
+          ],
+          "timeout_seconds": 600
+        }
+      },
+      {
+        "test": "process-values-tests",
+        "covers": [
+          "vm-artifact"
+        ],
+        "obligation": "self",
+        "command": {
+          "argv": [
+            "bin/mncs-vm",
+            "process-values-tests",
+            "--step-budget",
+            "100000000",
+            "--format",
+            "json"
+          ],
+          "timeout_seconds": 600
+        }
+      },
+      {
+        "test": "scalar-tests",
+        "covers": [
+          "vm-artifact"
+        ],
+        "obligation": "self",
+        "command": {
+          "argv": [
+            "bin/mncs-vm",
+            "scalar-tests",
+            "--step-budget",
+            "100000000",
+            "--format",
+            "json"
+          ],
+          "timeout_seconds": 600
+        }
+      },
+      {
+        "test": "session-cli-tests",
+        "covers": [
+          "vm-artifact"
+        ],
+        "obligation": "self",
+        "command": {
+          "argv": [
+            "bin/mncs-vm",
+            "session-cli-tests",
+            "--step-budget",
+            "100000000",
+            "--format",
+            "json"
+          ],
+          "timeout_seconds": 600
+        }
+      },
+      {
+        "test": "inspect",
+        "covers": [
+          "vm-runtime"
+        ],
+        "obligation": "self",
+        "command": {
+          "argv": [
+            "bin/mncs-vm",
+            "inspect",
+            "--args",
+            "tests/inspect-args.json",
+            "--step-budget",
+            "100000000"
+          ],
+          "timeout_seconds": 600
+        }
+      },
+      {
+        "test": "admit",
+        "covers": [
+          "vm-admission"
+        ],
+        "obligation": "self",
+        "command": {
+          "argv": [
+            "bin/mncs-vm",
+            "admit",
+            "--args",
+            "tests/admit-args.json",
+            "--step-budget",
+            "100000000"
+          ],
+          "timeout_seconds": 600
+        }
+      },
+      {
+        "test": "call",
+        "covers": [
+          "vm-call"
+        ],
+        "obligation": "self",
+        "command": {
+          "argv": [
+            "bin/mncs-vm",
+            "call",
+            "--args",
+            "tests/call-args.json",
+            "--step-budget",
+            "100000000"
+          ],
+          "timeout_seconds": 600
+        }
+      },
+      {
+        "test": "build",
+        "covers": [
+          "vm-build"
+        ],
+        "obligation": "self",
+        "command": {
+          "argv": [
+            "bin/mncs-vm",
+            "build",
+            "--output-dir",
+            "target/vm-build",
+            "--quiet"
           ],
           "timeout_seconds": 600
         }

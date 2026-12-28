@@ -2,8 +2,20 @@
   "schema_version": "mncs.project-intent/1",
   "purpose": "Canonical machine-native virtual machine and execution runtime for MNCS bytecode: deterministic core execution preserving explicit contracts, effects, capabilities, bounds, identity, and evidence.",
   "entry": [
-    "cargo test --offline",
-    "python3 scripts/run_tests.py"
+    "bin/mncs-vm debug-dag-tests --step-budget 100000000 --format json",
+    "bin/mncs-vm engine-tests --step-budget 100000000 --format json",
+    "bin/mncs-vm indexed-fs-tests --step-budget 100000000 --format json",
+    "bin/mncs-vm loader-alpine-tests --step-budget 100000000 --format json",
+    "bin/mncs-vm policy-tests --step-budget 100000000 --format json",
+    "bin/mncs-vm process-owner-tests --step-budget 100000000 --format json",
+    "bin/mncs-vm process-stream-tests --step-budget 100000000 --format json",
+    "bin/mncs-vm process-values-tests --step-budget 100000000 --format json",
+    "bin/mncs-vm scalar-tests --step-budget 100000000 --format json",
+    "bin/mncs-vm session-cli-tests --step-budget 100000000 --format json",
+    "bin/mncs-vm inspect --args tests/inspect-args.json --step-budget 100000000",
+    "bin/mncs-vm admit --args tests/admit-args.json --step-budget 100000000",
+    "bin/mncs-vm call --args tests/call-args.json --step-budget 100000000",
+    "bin/mncs-vm build --output-dir target/vm-build --quiet"
   ],
   "milestones": [
     {
