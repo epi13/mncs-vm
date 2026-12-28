@@ -1,0 +1,85 @@
+mncs 0.19;
+module mncs.vm.process_group.v1;
+use mncs.std.process.v1 as proc;
+use mncs.vm.process_session.v1 as life;
+
+// One scoped owner. No process token crosses the public result boundary.
+// error: 1 invalid batch, 2 insufficient effect allowance, 3 admission
+// refused, 4 cleanup unconfirmed, 5 unresolved exit. Inspect each success.
+record Group {
+    observations: [proc.ProcessObservation; up_to 16],
+    admitted: u64, cleaned: bool, complete: bool, error: u64
+}
+
+fn empty(code: u64) -> (result: Group) {
+    return Group { observations: [], admitted: 0, cleaned: true, complete: false, error: code };
+}
+
+fn supervise(requests: [proc.ProcessRequest; up_to 16], cancel_all: bool, allowance: u64)
+    -> (result: Group)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    if requests.len == 0 { return empty(1); }
+    if allowance < 3 * requests.len { return empty(2); }
+    iterate i over requests carrying valid: bool = true {
+        let r: proc.ProcessRequest = requests[i];
+        next valid = valid && r.program.len > 0 && r.program == requests[0].program
+            && r.deadline_ms > 0 && r.deadline_ms <= 300000 && r.argv.len == r.argv_count
+            && r.environment.len == r.environment_count && r.stdin_chunks.len == r.stdin_chunk_count;
+    }
+    if !valid { return empty(1); }
+    let first: proc.ProcessStartResult = proc.start(requests[0]);
+    if !first.has_handle { return empty(3); }
+    iterate j up_to 15 carrying handles: [proc.ProcessHandle;16] = [first.handle;16] {
+        let n: u64 = j+1;
+        if n == requests.len { return close(handles,n,cancel_all,false); }
+        let child: proc.ProcessStartResult = proc.start(requests[n]);
+        if !child.has_handle { return close(handles,n,true,true); }
+        next handles = replace(handles,n,child.handle);
+    }
+    return close(handles,16,cancel_all,false);
+}
+
+fn close(handles: [proc.ProcessHandle;16], n: u64, cancel: bool, refused: bool)
+    -> (result: Group)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    // Signal the whole admitted prefix before blocking on any reap.
+    if cancel {
+        iterate i up_to 16 carrying sent: u64 = 0 {
+            if i >= n { return collect(handles,n,true,refused); }
+            let _stop: proc.ProcessObservation = proc.cancel(handles[i]);
+            next sent = sent+1;
+        }
+    }
+    return collect(handles,n,cancel,refused);
+}
+
+fn collect(handles: [proc.ProcessHandle;16], n: u64, cancel: bool, refused: bool)
+    -> (result: Group)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let first: proc.ProcessObservation = proc.reap(handles[0]);
+    iterate i up_to 15 carrying rows: [proc.ProcessObservation;16] = [first;16] {
+        if i+1 >= n { return summarize(rows,n,cancel,refused); }
+        let row: proc.ProcessObservation = proc.reap(handles[i+1]);
+        next rows = replace(rows,i+1,row);
+    }
+    return summarize(rows,n,cancel,refused);
+}
+
+fn summarize(rows: [proc.ProcessObservation;16], n: u64, cancel: bool, refused: bool)
+    -> (result: Group)
+{
+    iterate i up_to 16 carrying code: u64 = select(refused,3,0) {
+        let row: proc.ProcessObservation = rows[i];
+        let cleaned: bool = life.settled(row);
+        let known: bool = life.definitive(row.status,cleaned,row.has_exit_code,row.exit_code,row.success);
+        next code = select(i >= n,code,select(!cleaned,4,select(code == 0 && !cancel && !known,5,code)));
+    }
+    return Group { observations: rows[0..n], admitted: n, cleaned: code != 4,
+        complete: !cancel && code == 0, error: code };
+}

@@ -77,3 +77,22 @@ adapter removes the lane and decodes once before execv. Empty arguments
 remain separate. NUL, inconsistent counts and arguments over 1024 bytes
 after encoding fail admission. Use the matching adapter only with trusted
 targets and arguments. Fixed MNCS_WORKER_APP profiles reject extra argv.
+
+## Ordered groups of one to sixteen
+
+Call mncs.vm.process_group.v1.supervise(requests, cancel_all, allowance)
+with up to 16 standard ProcessRequest records for one granted program.
+Supply valid provider requests and reserve at least three effects per
+child. The allowance checks the caller's declared reservation. Actual
+authority and runtime limits remain with the provider. Each request
+needs a finite deadline. No handles escape the transaction.
+
+On a refused start the owner cancels all previously admitted children
+before reaping them in request order. Explicit cancellation follows the
+same order. observations contains exactly the admitted prefix. complete
+requires definitive exits for the entire batch and can include nonzero
+exit codes. Always inspect individual results. A cancelled batch has
+complete false even when all children were cleaned up. error 1 means
+invalid batch, 2 insufficient allowance, 3 refused admission, 4 cleanup
+unconfirmed and 5 unresolved exit. Standard observations retain up to
+1024 bytes per pipe. The live spool protocol remains a separate pair API.

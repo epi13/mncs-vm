@@ -1,0 +1,47 @@
+mncs 0.19;
+module mncs.vm.live.group;
+use mncs.std.process.v1 as proc;
+use mncs.vm.process_group.v1 as group;
+
+
+fn request(program: [byte; up_to 1024], cwd: [byte; up_to 1024], tag: byte)
+    -> (result: proc.ProcessRequest) {
+    return proc.ProcessRequest {
+        program: program, argv: [], argv_count: 0,
+        current_dir: cwd, environment: [], environment_count: 0,
+        resources: proc.ProcessResourceEnvelope { memory_high_bytes: 0, memory_max_bytes: 0,
+            swap_max_bytes: 0, has_swap_max: false, process_max: 0 },
+        stdin: [tag], stdin_chunks: [], stdin_chunk_count: 0,
+        stdout_limit: 1024, stderr_limit: 1024, deadline_ms: 30000 };
+}
+
+fn run(program: [byte; up_to 1024], cwd: [byte; up_to 1024], size: u64,
+    cancel: bool, allowance: u64) -> (result: group.Group)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    if size > 16 { return group.empty(1); }
+    let base: proc.ProcessRequest = request(program,cwd,65);
+    iterate i up_to 16 carrying requests: [proc.ProcessRequest;16] = [base;16] {
+        next requests = replace(requests,i,proc.ProcessRequest { ..base,
+            stdin: [(65+i) as byte,size as byte,select(cancel,1,0) as byte] });
+    }
+    return group.supervise(requests[0..size],cancel,allowance);
+}
+
+// Keep one service live to force refusal on the group's last acquisition.
+fn partial(program: [byte; up_to 1024], cwd: [byte; up_to 1024]) -> (result: group.Group)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let base: proc.ProcessRequest = request(program,cwd,65);
+    let hold: proc.ProcessRequest = proc.ProcessRequest { ..base, stdin: [65,16,1] };
+    let guard: proc.ProcessStartResult = proc.start(hold);
+    if !guard.has_handle { return group.empty(10); }
+    let batch: [proc.ProcessRequest;16] = [hold;16];
+    let report: group.Group = group.supervise(batch[0..16],false,48);
+    let _stop: proc.ProcessObservation = proc.cancel(guard.handle);
+    let done: proc.ProcessObservation = proc.reap(guard.handle);
+    if !done.cleanup_complete { return group.empty(11); }
+    return report;
+}
