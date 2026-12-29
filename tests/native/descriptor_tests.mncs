@@ -1,0 +1,24 @@
+mncs 0.19;
+module mncs.vm.tests.descriptor;
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.vm.descriptor.v1 as fd;
+
+test exact_operation() -> (result:TestResult) {
+    return from_assertion(equals_bool(true,
+        fd.authorize(5,5,71,71,4,3,1,1,1,1)==5 &&
+        fd.authorize(5,5,71,71,4,4,1,1,1,1)==0 &&
+        fd.authorize(5,5,71,71,8,4,1,1,1,65536)==5 &&
+        fd.authorize(5,5,71,71,15,4,1,1,1,65537)==0 &&
+        fd.authorize(5,5,71,71,15,3,1,1,1,2)==0 &&
+        fd.authorize(5,5,71,71,15,5,1,1,1,0)==0,9210));
+}
+test no_rebinding_or_replay() -> (result:TestResult) {
+    return from_assertion(equals_bool(true,
+        fd.authorize(5,4,71,71,15,1,1,1,1,0)==0 &&
+        fd.authorize(7,7,71,71,15,1,1,1,1,0)==0 &&
+        fd.authorize(5,5,71,72,15,1,1,1,1,0)==0 &&
+        fd.authorize(5,5,71,71,15,1,1,2,1,0)==0 &&
+        fd.authorize(5,5,71,71,15,1,1,1,0,0)==0 &&
+        fd.authorize(5,5,71,71,15,2,1,1,1,0)==5,9211));
+}
