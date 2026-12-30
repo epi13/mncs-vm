@@ -1,0 +1,8 @@
+mncs 0.19;
+module mncs.vm.tests.device_stream;
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.vm.device_stream.v1 as stream;
+test packets() -> (result: TestResult) {
+    return from_assertion(equals_bool(true,stream.probe()==9 && stream.reply([])==0 && stream.reply([97])==97 && stream.reply([64])==0 && stream.reply([64,84,73,67,75,32])==0 && stream.decimal(16777216,32,0)==4311744511 && stream.decimal(2,10,0)==0,9202));
+}
