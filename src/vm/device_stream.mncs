@@ -80,3 +80,13 @@ fn decode(raw:[byte;up_to 72], count:u64, wanted:u64) -> (result:u64) {
     }
     return select((cursor>>56)==count,(cursor>>28)&33554431,0);
 }
+
+// A text grid consists of 128 printable ASCII cells per row. Each input
+// scalar occupies one cell, including a replacement for unsupported glyphs.
+fn grid_row(points:[u64;up_to 128]) -> (result:[byte;128]) {
+    iterate i over points carrying out:[byte;128]=[32;128] {
+        let p:u64=points[i];
+        next out=replace(out,i,select(p>=32 && p<=126,p,63) as byte);
+    }
+    return out;
+}

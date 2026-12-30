@@ -17,3 +17,10 @@ test headers() -> (result: TestResult) {
         stream.decode([48,48,32,49,32,50,10],3,0)==0 && stream.decode([48,32,49,32,50],3,0)==0 &&
         stream.decode([48,32,49,32,50,10,10],3,0)==0,9203));
 }
+
+test grid_ascii() -> (result: TestResult) {
+    let row:[byte;128]=stream.grid_row([0,31,32,65,126,127,233,128512]);
+    return from_assertion(equals_bool(true,row[0]==63 && row[1]==63 && row[2]==32 &&
+        row[3]==65 && row[4]==126 && row[5]==63 && row[6]==63 && row[7]==63 &&
+        row[8]==32 && row[127]==32 && stream.grid_row([])[0]==32,9213));
+}
