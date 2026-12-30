@@ -6,3 +6,14 @@ use mncs.vm.device_stream.v1 as stream;
 test packets() -> (result: TestResult) {
     return from_assertion(equals_bool(true,stream.probe()==9 && stream.reply([])==0 && stream.reply([97])==97 && stream.reply([64])==0 && stream.reply([64,84,73,67,75,32])==0 && stream.decimal(16777216,32,0)==4311744511 && stream.decimal(2,10,0)==0,9202));
 }
+
+test headers() -> (result: TestResult) {
+    let frame:[byte;up_to 72]=stream.encode([792,544,17]);
+    let layer:[byte;up_to 72]=stream.encode([0,1,2,3,16777215,5,6,4096]);
+    return from_assertion(equals_bool(true,frame.len==11 && stream.decode(frame,3,0)==793 &&
+        stream.decode(frame,3,2)==18 && stream.decode(layer,8,0)==1 && stream.decode(layer,8,4)==16777216 &&
+        stream.decode(layer,8,7)==4097 && stream.decode(layer,3,0)==0 &&
+        stream.encode([1,2]).len==0 && stream.encode([1,2,16777216]).len==0 &&
+        stream.decode([48,48,32,49,32,50,10],3,0)==0 && stream.decode([48,32,49,32,50],3,0)==0 &&
+        stream.decode([48,32,49,32,50,10,10],3,0)==0,9203));
+}

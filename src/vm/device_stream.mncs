@@ -43,3 +43,40 @@ fn probe() -> (result:u64) {
     if reply([64,56,48,48,120,54,48,48])!=52429400 || reply([64,48,56,48,48,120,54,48,48])!=0 {return 0;}
     return 9;
 }
+
+// Frame and layer headers are canonical decimal fields, with one LF at the end.
+// A field occupies at most eight digits plus one delimiter.
+record Writer { data:[byte;72], used:u64 }
+fn encode(values:[u64;up_to 8]) -> (result:[byte;up_to 72]) {
+    if values.len!=3 && values.len!=8 {return [];}
+    iterate i over values carrying out:Writer=Writer{data:[0;72],used:0} {
+        let value:u64=values[i];
+        if value>16777215 {return [];}
+        iterate j up_to 8 carrying w:Writer=out {
+            let powers:[u64;8]=[10000000,1000000,100000,10000,1000,100,10,1];
+            let divisor:u64=powers[j];
+            let emit:bool=value>=divisor || divisor==1;
+            let digit:byte=(48+(value/divisor)%10) as byte;
+            next w=Writer{data:replace(w.data,w.used,digit),used:w.used+select(emit,1,0)};
+        }
+        let separator:byte=select(i+1==values.len,10,32) as byte;
+        next out=Writer{data:replace(w.data,w.used,separator),used:w.used+1};
+    }
+    return out.data[0..out.used];
+}
+
+// Return a requested field plus one only after the entire header validates.
+fn decode(raw:[byte;up_to 72], count:u64, wanted:u64) -> (result:u64) {
+    if (count!=3 && count!=8) || wanted>=count {return 0;}
+    iterate i over raw carrying cursor:u64=0 {
+        let index:u64=cursor>>56;
+        let state:u64=cursor&33554431;
+        let found:u64=(cursor>>28)&33554431;
+        if index>=count {return 0;}
+        let code:u64=decimal(state,raw[i] as u64,select(index+1==count,1,0));
+        if code==0 {return 0;}
+        let end:bool=code>=4294967296;
+        next cursor=((index+select(end,1,0))<<56) | (select(end && index==wanted,(code&16777215)+1,found)<<28) | select(end,0,code);
+    }
+    return select((cursor>>56)==count,(cursor>>28)&33554431,0);
+}
